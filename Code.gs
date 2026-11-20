@@ -41,6 +41,7 @@ const SHEETS = {
 
 // Duração da sessão: 30 dias em milissegundos
 const SESSION_DURATION_MS = 30 * 24 * 60 * 60 * 1000;
+const AUTH_ERROR_MESSAGE = 'Autenticação inválida. Faça login novamente.';
 
 /**
  * Cria ou garante a existência das abas e cabeçalhos na planilha ativa.
@@ -55,14 +56,20 @@ function setupSpreadsheet() {
 }
 
 /**
- * Endpoint GET: status da API para validação manual no navegador.
+ * Endpoint GET autenticado: status da API para validação manual no navegador.
  */
 function doGet(e) {
-  return output_({
-    success: true,
-    message: 'Cérebro Nexus API online. As requisições devem ser feitas via POST com Content-Type text/plain.',
-    version: '2.0.0'
-  });
+  try {
+    const params = (e && e.parameter) || {};
+    verifySessionToken_(params.sessionToken);
+    return output_({
+      success: true,
+      message: 'Cérebro Nexus API online.',
+      version: '2.0.0'
+    });
+  } catch (error) {
+    return output_({ success: false, error: AUTH_ERROR_MESSAGE });
+  }
 }
 
 /**
@@ -72,21 +79,26 @@ function doPost(e) {
   try {
     const rawContent = (e && e.postData && e.postData.contents) || '{}';
     const request = JSON.parse(rawContent);
-    const action = request.action || 'sync';
+    if (!request || typeof request !== 'object' || Array.isArray(request)) {
+      throw new Error('Requisição inválida.');
+    }
+    const action = request.action;
 
-    // ── 1. AÇÃO DE LOGIN (Validação do Google ID Token) ───────────────────────
+    // Login é a única troca inicial: o ID token é validado no endpoint oficial do Google.
     if (action === 'login') {
       return handleLogin_(request.idToken);
     }
 
-    // ── 2. DEMAIS AÇÕES: Requerem Sessão Válida (HMAC-SHA256) ─────────────────
-    const sessionToken = request.sessionToken || request.token;
+    // Todas as ações de dados exigem uma sessão HMAC válida.
+    const sessionToken = request.sessionToken;
     const userEmail = verifySessionToken_(sessionToken);
 
-    // Obtém a planilha do usuário (isolamento multiusuário)
+    if (action !== 'read' && action !== 'sync') {
+      throw new Error('Ação não permitida.');
+    }
+
     const spreadsheet = getSpreadsheetForUser_(userEmail);
 
-    // ── 2.1 AÇÃO DE LEITURA (READ) ───────────────────────────────────────────
     if (action === 'read') {
       const lock = LockService.getScriptLock();
       lock.waitLock(30000);
@@ -101,7 +113,6 @@ function doPost(e) {
       }
     }
 
-    // ── 2.2 AÇÃO DE SINCRONIZAÇÃO (SYNC - Três Vias) ─────────────────────────
     if (action === 'sync') {
       const lock = LockService.getScriptLock();
       lock.waitLock(30000);
@@ -118,48 +129,12 @@ function doPost(e) {
       }
     }
 
-    // ── 2.3 AÇÕES INDIVIDUAIS LEGADAS (save, edit, delete) ───────────────────
-    if (action === 'save' || action === 'edit') {
-      const lock = LockService.getScriptLock();
-      lock.waitLock(30000);
-      try {
-        const entity = normalizeEntity_(request.entity);
-        const record = request.record;
-        if (!record || record.id === undefined || record.id === null) {
-          throw new Error('O registro precisa ter um id.');
-        }
-        const records = readRecords_(entity, spreadsheet);
-        const index = records.findIndex(function (item) { return String(item.id) === String(record.id); });
-        if (index < 0) records.push(record);
-        else records[index] = record;
-        writeRecords_(entity, records, spreadsheet);
-        return output_({ success: true });
-      } finally {
-        lock.releaseLock();
-      }
-    }
-
-    if (action === 'delete') {
-      const lock = LockService.getScriptLock();
-      lock.waitLock(30000);
-      try {
-        const entity = normalizeEntity_(request.entity);
-        if (request.id === undefined || request.id === null) {
-          throw new Error('Informe o id do registro a excluir.');
-        }
-        const records = readRecords_(entity, spreadsheet).filter(function (item) {
-          return String(item.id) !== String(request.id);
-        });
-        writeRecords_(entity, records, spreadsheet);
-        return output_({ success: true });
-      } finally {
-        lock.releaseLock();
-      }
-    }
-
-    throw new Error('Ação inválida. Use login, read ou sync.');
+    throw new Error('Ação não permitida.');
   } catch (error) {
-    return output_({ success: false, error: error.message || String(error) });
+    const message = error && error.isAuthenticationError
+      ? AUTH_ERROR_MESSAGE
+      : (error.message || String(error));
+    return output_({ success: false, error: message });
   }
 }
 
@@ -170,79 +145,76 @@ function doPost(e) {
  * e verifica se o e-mail está na lista de permissões.
  */
 function handleLogin_(idToken) {
-  if (!idToken) {
-    throw new Error('ID Token do Google não fornecido.');
-  }
+  try {
+    if (typeof idToken !== 'string' || !idToken.trim()) {
+      throw authenticationError_();
+    }
 
-  const clientId = getScriptProperty_('GOOGLE_CLIENT_ID');
-  if (!clientId) {
-    throw new Error('GOOGLE_CLIENT_ID não configurado em Script Properties.');
-  }
+    const clientId = getScriptProperty_('GOOGLE_CLIENT_ID');
+    if (!clientId) {
+      throw authenticationError_();
+    }
 
-  // Validação nativa das claims do Google ID Token sem requisições externas de rede (elimina necessidade de permissões UrlFetchApp)
-  const tokenInfo = decodeJwtPayload_(idToken);
-  const validIssuers = ['https://accounts.google.com', 'accounts.google.com'];
-  if (!tokenInfo.iss || validIssuers.indexOf(tokenInfo.iss) === -1) {
-    throw new Error('Emissor (iss) do token do Google inválido.');
-  }
+    let response;
+    try {
+      response = UrlFetchApp.fetch(
+        'https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(idToken.trim()),
+        { muteHttpExceptions: true }
+      );
+    } catch (error) {
+      throw authenticationError_();
+    }
 
-  // 1. Conferir Client ID (aud)
-  if (tokenInfo.aud !== clientId) {
-    throw new Error('Client ID do token não confere com o GOOGLE_CLIENT_ID configurado.');
-  }
+    if (!response || response.getResponseCode() !== 200) {
+      throw authenticationError_();
+    }
 
-  // 2. Conferir se o e-mail foi verificado pelo Google
-  const isEmailVerified = tokenInfo.email_verified === 'true' || tokenInfo.email_verified === true;
-  if (!isEmailVerified) {
-    throw new Error('O e-mail da conta Google não está verificado.');
-  }
+    let tokenInfo;
+    try {
+      tokenInfo = JSON.parse(response.getContentText());
+    } catch (error) {
+      throw authenticationError_();
+    }
 
-  // 3. Conferir expiração do token do Google
-  if (tokenInfo.exp && (parseInt(tokenInfo.exp, 10) * 1000 <= Date.now())) {
-    throw new Error('O token do Google expirou.');
-  }
+    if (!tokenInfo || typeof tokenInfo !== 'object' || Array.isArray(tokenInfo)) {
+      throw authenticationError_();
+    }
 
-  // 4. Conferir lista de e-mails permitidos (ALLOWED_EMAILS)
-  const userEmail = (tokenInfo.email || '').trim().toLowerCase();
-  if (!userEmail) {
-    throw new Error('Não foi possível identificar o e-mail na conta Google.');
-  }
+    const validIssuers = ['https://accounts.google.com', 'accounts.google.com'];
+    const expValue = tokenInfo.exp;
+    const expSeconds = Number(expValue);
+    const isEmailVerified = String(tokenInfo.email_verified).toLowerCase() === 'true';
+    const userEmail = typeof tokenInfo.email === 'string'
+      ? tokenInfo.email.trim().toLowerCase()
+      : '';
 
-  checkEmailAllowed_(userEmail);
+    if (
+      tokenInfo.aud !== clientId ||
+      validIssuers.indexOf(tokenInfo.iss) === -1 ||
+      (typeof expValue !== 'string' && typeof expValue !== 'number') ||
+      String(expValue).trim() === '' ||
+      !isFinite(expSeconds) ||
+      expSeconds * 1000 <= Date.now() ||
+      !isEmailVerified ||
+      !userEmail
+    ) {
+      throw authenticationError_();
+    }
 
-  // 5. Gerar token de sessão próprio assinado com HMAC-SHA256 (30 dias)
-  const sessionToken = createSessionToken_(userEmail);
+    checkEmailAllowed_(userEmail);
 
-  return output_({
-    success: true,
-    sessionToken: sessionToken,
-    email: userEmail,
-    name: tokenInfo.name || '',
-    picture: tokenInfo.picture || '',
-    expiresAt: Date.now() + SESSION_DURATION_MS
-  });
-}
-
-/**
- * Decodifica o payload de um Google ID Token JWT sem depender de chamadas externas de rede
- */
-function decodeJwtPayload_(jwtToken) {
-  if (!jwtToken || typeof jwtToken !== 'string') {
-    throw new Error('Token do Google ausente ou em formato inválido.');
+    const sessionToken = createSessionToken_(userEmail);
+    return output_({
+      success: true,
+      sessionToken: sessionToken,
+      email: userEmail,
+      name: typeof tokenInfo.name === 'string' ? tokenInfo.name : '',
+      picture: typeof tokenInfo.picture === 'string' ? tokenInfo.picture : '',
+      expiresAt: Date.now() + SESSION_DURATION_MS
+    });
+  } catch (error) {
+    throw authenticationError_();
   }
-  const parts = jwtToken.split('.');
-  if (parts.length < 2) {
-    throw new Error('Formato de ID Token JWT inválido.');
-  }
-  let payloadB64 = parts[1];
-  // Normaliza URL-safe Base64 para Base64 padrão
-  payloadB64 = payloadB64.replace(/-/g, '+').replace(/_/g, '/');
-  while (payloadB64.length % 4 !== 0) {
-    payloadB64 += '=';
-  }
-  const decodedBytes = Utilities.base64Decode(payloadB64);
-  const jsonStr = Utilities.newBlob(decodedBytes).getDataAsString('UTF-8');
-  return JSON.parse(jsonStr);
 }
 
 /**
@@ -269,73 +241,96 @@ function createSessionToken_(email) {
  * Valida o token de sessão HMAC-SHA256. Retorna o e-mail se válido.
  */
 function verifySessionToken_(sessionToken) {
-  if (!sessionToken || typeof sessionToken !== 'string' || sessionToken.indexOf('.') === -1) {
-    throw new Error('Sessão ausente ou inválida. Faça login com o Google.');
+  if (typeof sessionToken !== 'string' || !sessionToken) {
+    throw authenticationError_();
   }
 
   const parts = sessionToken.split('.');
-  if (parts.length !== 2) {
-    throw new Error('Formato do token de sessão inválido.');
+  if (
+    parts.length !== 2 ||
+    !isBase64UrlSegment_(parts[0]) ||
+    !isBase64UrlSegment_(parts[1])
+  ) {
+    throw authenticationError_();
   }
 
   const payloadB64 = parts[0];
   const providedSignatureB64 = parts[1];
 
-  // Recalcula a assinatura esperada
-  const secret = getSessionSecret_();
-  const expectedSignatureBytes = Utilities.computeHmacSha256Signature(payloadB64, secret);
-  const expectedSignatureB64 = Utilities.base64EncodeWebSafe(expectedSignatureBytes);
-
-  // Comparação segura de assinaturas
-  if (!constantTimeEquals_(providedSignatureB64, expectedSignatureB64)) {
-    throw new Error('Assinatura da sessão inválida. Faça login novamente.');
+  let expectedSignatureBytes;
+  try {
+    const secret = getSessionSecret_();
+    expectedSignatureBytes = Utilities.computeHmacSha256Signature(payloadB64, secret);
+  } catch (error) {
+    throw authenticationError_();
+  }
+  let providedSignatureBytes = [];
+  try {
+    providedSignatureBytes = Utilities.base64DecodeWebSafe(providedSignatureB64);
+  } catch (error) {
+    providedSignatureBytes = [];
+  }
+  if (!constantTimeEqualsBytes_(providedSignatureBytes, expectedSignatureBytes)) {
+    throw authenticationError_();
   }
 
-  // Decodifica e valida os dados da sessão
   let payload;
   try {
     const payloadBytes = Utilities.base64DecodeWebSafe(payloadB64);
     const payloadStr = Utilities.newBlob(payloadBytes).getDataAsString();
     payload = JSON.parse(payloadStr);
-  } catch (e) {
-    throw new Error('Erro ao decodificar a sessão. Faça login novamente.');
+  } catch (error) {
+    throw authenticationError_();
   }
 
-  if (!payload || !payload.email || !payload.exp) {
-    throw new Error('Conteúdo da sessão inválido.');
+  if (
+    !payload ||
+    typeof payload.email !== 'string' ||
+    !payload.email.trim() ||
+    typeof payload.exp !== 'number' ||
+    !isFinite(payload.exp) ||
+    payload.exp <= Date.now()
+  ) {
+    throw authenticationError_();
   }
 
-  if (Date.now() > payload.exp) {
-    throw new Error('Sessão expirada. Faça login novamente.');
-  }
-
-  // Garante que o e-mail continua autorizado
-  checkEmailAllowed_(payload.email);
-
-  return payload.email;
+  const userEmail = payload.email.trim().toLowerCase();
+  checkEmailAllowed_(userEmail);
+  return userEmail;
 }
 
 /**
  * Verifica se o e-mail está na lista ALLOWED_EMAILS das propriedades do script.
  */
 function checkEmailAllowed_(email) {
-  const rawAllowed = getScriptProperty_('ALLOWED_EMAILS');
-  if (!rawAllowed) {
-    throw new Error('ALLOWED_EMAILS não configurado em Script Properties. Adicione seu e-mail.');
-  }
+  try {
+    const rawAllowed = getScriptProperty_('ALLOWED_EMAILS');
+    if (!rawAllowed) {
+      throw authenticationError_();
+    }
 
-  const allowedList = rawAllowed
-    .split(',')
-    .map(function (item) { return item.trim().toLowerCase(); })
-    .filter(Boolean);
+    const allowedList = rawAllowed
+      .split(',')
+      .map(function (item) { return item.trim().toLowerCase(); })
+      .filter(Boolean);
 
-  if (allowedList.length === 0) {
-    throw new Error('Lista ALLOWED_EMAILS está vazia. Adicione ao menos um e-mail autorizado.');
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (!normalizedEmail || allowedList.indexOf(normalizedEmail) === -1) {
+      throw authenticationError_();
+    }
+  } catch (error) {
+    throw authenticationError_();
   }
+}
 
-  if (allowedList.indexOf(email.toLowerCase()) === -1) {
-    throw new Error('Acesso negado: o e-mail ' + email + ' não tem autorização neste sistema.');
-  }
+function authenticationError_() {
+  const error = new Error(AUTH_ERROR_MESSAGE);
+  error.isAuthenticationError = true;
+  return error;
+}
+
+function isBase64UrlSegment_(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]+={0,2}$/.test(value);
 }
 
 /**
@@ -359,16 +354,18 @@ function getScriptProperty_(key) {
 }
 
 /**
- * Comparação em tempo constante para evitar ataques de timing.
+ * Compara os 32 bytes do HMAC-SHA256 sem sair no primeiro byte diferente.
  */
-function constantTimeEquals_(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  if (a.length !== b.length) return false;
-  let result = 0;
-  for (let i = 0; i < a.length; i++) {
-    result |= a.charCodeAt(i) ^ b.charCodeAt(i);
+function constantTimeEqualsBytes_(provided, expected) {
+  const providedBytes = provided && typeof provided.length === 'number' ? provided : [];
+  const expectedBytes = expected && typeof expected.length === 'number' ? expected : [];
+  let difference = providedBytes.length ^ expectedBytes.length;
+  for (let i = 0; i < 32; i++) {
+    const providedByte = i < providedBytes.length ? providedBytes[i] & 0xff : 0;
+    const expectedByte = i < expectedBytes.length ? expectedBytes[i] & 0xff : 0;
+    difference |= providedByte ^ expectedByte;
   }
-  return result === 0;
+  return difference === 0;
 }
 
 // ─── ISOLAMENTO PARA EVOLUÇÃO MULTIUSUÁRIO ───────────────────────────────────
