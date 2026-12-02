@@ -1,6 +1,6 @@
 # Cérebro Nexus
 
-Aplicação de controle financeiro pessoal desenvolvida em **React 19**, **Vite** e **Tailwind CSS 4**. Utiliza uma Planilha Google vinculada ao Google Apps Script como banco de dados principal seguro e serverless, com cópia local em cache no navegador para abertura instantânea e uso offline.
+Central pessoal desenvolvida em **React 19**, **Vite** e **Tailwind CSS 4**. A Central NEX apresenta o NEX como assessor pessoal e oferece recados locais para consultar em casa. As integrações com WhatsApp e Google Agenda ainda estão em preparação. O módulo financeiro existente continua disponível no fim do menu e utiliza uma Planilha Google vinculada ao Google Apps Script como banco de dados, com cópia local em cache no navegador.
 
 ---
 

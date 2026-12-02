@@ -3,10 +3,11 @@ import {
   Wallet, 
   CheckSquare, 
   Tv, 
-  Mic, 
+  House,
   Settings, 
   ChevronRight, 
   Sparkles,
+  MessageCircle,
   PanelLeftClose,
   PanelLeftOpen
 } from 'lucide-react';
@@ -14,11 +15,11 @@ import {
 export default function Sidebar({ activeTab, setActiveTab, isCollapsed, setIsCollapsed }) {
   const menuItems = [
     {
-      id: 'financas',
-      label: 'Finanças',
-      icon: Wallet,
+      id: 'central-nex',
+      label: 'Central NEX',
+      icon: MessageCircle,
       available: true,
-      description: 'Dashline & Análise'
+      description: 'Seu assessor pessoal'
     },
     {
       id: 'rotina',
@@ -36,10 +37,17 @@ export default function Sidebar({ activeTab, setActiveTab, isCollapsed, setIsCol
     },
     {
       id: 'voz',
-      label: 'Conexão Alexa',
-      icon: Mic,
+      label: 'Smart Home',
+      icon: House,
       available: false,
-      description: 'Comandos por voz'
+      description: 'Automação da casa'
+    },
+    {
+      id: 'financas',
+      label: 'Finanças',
+      icon: Wallet,
+      available: true,
+      description: 'Dashline & Análise'
     }
   ];
 
@@ -159,7 +167,7 @@ export default function Sidebar({ activeTab, setActiveTab, isCollapsed, setIsCol
 
       <nav
         aria-label="Navegação principal"
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-[#192234] bg-[#070b12]/95 px-2 pb-[env(safe-area-inset-bottom)] sm:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-[#192234] bg-[#070b12]/95 px-1 pb-[env(safe-area-inset-bottom)] sm:hidden"
       >
         {menuItems.map(item => {
           const Icon = item.icon;

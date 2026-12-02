@@ -27,6 +27,7 @@ const CardsModule = lazy(() => import('./components/CardsModule'));
 const PreenchimentoModule = lazy(() => import('./components/PreenchimentoModule'));
 const SimulacaoModule = lazy(() => import('./components/SimulacaoModule'));
 const ControlCenterModule = lazy(() => import('./components/ControlCenterModule'));
+const CentralNexModule = lazy(() => import('./components/CentralNexModule'));
 
 const DEFAULT_CATEGORIES = [
   // Despesas
@@ -67,7 +68,7 @@ function normalizeSheetSnapshot(data = {}) {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('financas');
+  const [activeTab, setActiveTab] = useState('central-nex');
   const [activeSubTab, setActiveSubTab] = useState('dashline');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
@@ -602,14 +603,16 @@ export default function App() {
         <header className="h-20 border-b border-[#192234] px-4 md:px-8 flex items-center justify-between bg-[#06090e]/90 backdrop-blur-md sticky top-0 z-20">
           <div className="flex items-center gap-3">
             <h2 className="font-display font-extrabold text-xl text-white tracking-tight">
-              Módulo Financeiro
+              {activeTab === 'central-nex' ? 'Central NEX' : 'Módulo Financeiro'}
             </h2>
-            <SyncStatusBadge
-              status={syncStatus}
-              lastSavedAt={lastSavedAt}
-              error={syncError}
-              onRetry={handleManualRetry}
-            />
+            {activeTab === 'financas' && (
+              <SyncStatusBadge
+                status={syncStatus}
+                lastSavedAt={lastSavedAt}
+                error={syncError}
+                onRetry={handleManualRetry}
+              />
+            )}
           </div>
 
           <div className="flex items-center gap-4">
@@ -634,6 +637,7 @@ export default function App() {
         {/* Visualização de Conteúdo Dinâmico */}
         <div className="flex-1 p-4 md:p-8 space-y-8 min-w-0">
           <Suspense fallback={<div role="status" className="text-sm text-slate-400">Carregando módulo...</div>}>
+            {activeTab === 'central-nex' && <CentralNexModule />}
             {activeTab === 'financas' && (
               <>
               {/* ABA 1: DASHLINE (Painel Analítico) */}
