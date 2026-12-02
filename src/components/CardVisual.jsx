@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Sparkles, CreditCard } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import { findCardPreset } from '../constants/assetOptions';
 import { publicAssetUrl } from '../lib/publicAssetUrl';
 

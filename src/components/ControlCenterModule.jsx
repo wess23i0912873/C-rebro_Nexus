@@ -31,6 +31,7 @@ import {
   findBankPreset, 
   findCardPreset 
 } from '../constants/assetOptions';
+import { getCategoryIdentity, isValidClosingDay } from './remediationRules';
 
 // ─── Defaults ────────────────────────────────────────────────────────────────
 
@@ -43,6 +44,7 @@ const EMPTY_CARD = {
   name: '', 
   owner: 'eu', 
   limitTotal: '', 
+  closingDay: '1',
   dueDay: '10', 
   digits: '', 
   image: PRESET_CARD_IMAGES[0].path 
@@ -83,14 +85,37 @@ function Modal({ title, onClose, children }) {
 // ─── Delete Confirm ───────────────────────────────────────────────────────────
 
 function DeleteConfirm({ label, onConfirm, onCancel }) {
+  const [errorMessage, setErrorMessage] = useState('');
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const handleConfirm = async () => {
+    setIsDeleting(true);
+    setErrorMessage('');
+    try {
+      const result = await onConfirm();
+      if (result === false || result?.ok === false) {
+        setErrorMessage(result?.message || 'A exclusão foi bloqueada por lançamentos vinculados.');
+        return;
+      }
+      onCancel();
+    } catch (error) {
+      setErrorMessage(error?.message || 'Não foi possível concluir a exclusão.');
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-      <div className="bg-[#080c14] border border-red-500/30 rounded-3xl w-full max-w-sm shadow-2xl p-6 space-y-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm overflow-y-auto">
+      <div className="bg-[#080c14] border border-red-500/30 rounded-3xl w-full max-w-sm shadow-2xl p-6 space-y-4 my-auto max-h-[90vh] overflow-y-auto">
         <p className="text-sm text-white font-semibold text-center">Excluir <span className="text-red-400">"{label}"</span>?</p>
-        <p className="text-xs text-[#94a3b8] text-center">Esta ação atualizará as referências no sistema.</p>
+        <p className="text-xs text-[#94a3b8] text-center">A exclusão é bloqueada quando há lançamentos vinculados.</p>
+        {errorMessage && <p role="alert" className="text-xs text-red-300 text-center">{errorMessage}</p>}
         <div className="flex gap-3">
           <button onClick={onCancel} className="flex-1 py-2 rounded-xl border border-[#192234] text-xs text-[#94a3b8] hover:bg-[#121927] transition-all cursor-pointer">Cancelar</button>
-          <button onClick={onConfirm} className="flex-1 py-2 rounded-xl bg-red-500/20 border border-red-500/40 text-xs text-red-300 font-bold hover:bg-red-500/30 transition-all cursor-pointer">Excluir</button>
+          <button onClick={handleConfirm} disabled={isDeleting} className="flex-1 py-2 rounded-xl bg-red-500/20 border border-red-500/40 text-xs text-red-300 font-bold hover:bg-red-500/30 transition-all cursor-pointer disabled:opacity-60">
+            {isDeleting ? 'Verificando…' : 'Excluir'}
+          </button>
         </div>
       </div>
     </div>
@@ -110,6 +135,7 @@ function CardsManager({ cards, onAdd, onEdit, onDelete }) {
       name: card.name,
       owner: card.owner || 'eu',
       limitTotal: card.limitTotal,
+      closingDay: card.closingDay ? String(card.closingDay) : '',
       dueDay: card.dueDay || '10',
       digits: card.digits || '',
       image: card.image || findCardPreset(card.name)?.path || PRESET_CARD_IMAGES[0].path
@@ -118,13 +144,14 @@ function CardsManager({ cards, onAdd, onEdit, onDelete }) {
   };
 
   const handleSave = () => {
-    if (!form.name.trim() || !form.limitTotal) return;
+    if (!form.name.trim() || !form.limitTotal || !isValidClosingDay(form.closingDay)) return;
     const cardPreset = findCardPreset(form.image || form.name);
     const payload = {
       name: form.name.trim(),
       owner: form.owner,
       limitTotal: parseFloat(form.limitTotal) || 0,
       limitUsed: modal === 'add' ? 0 : (modal.limitUsed || 0),
+      closingDay: Number(form.closingDay),
       dueDay: form.dueDay || '10',
       digits: form.digits || `•••• ${Math.floor(1000 + Math.random() * 9000)}`,
       image: form.image || cardPreset.path,
@@ -133,7 +160,7 @@ function CardsManager({ cards, onAdd, onEdit, onDelete }) {
       accent: cardPreset.accent,
     };
     if (modal === 'add') onAdd({ id: uid(), ...payload });
-    else onEdit({ ...modal, ...payload }, modal);
+    else onEdit({ ...modal, ...payload }, { id: modal.id, type: modal.type });
     setModal(null);
   };
 
@@ -192,6 +219,12 @@ function CardsManager({ cards, onAdd, onEdit, onDelete }) {
               <div className="flex items-center justify-between text-[11px]">
                 <span className="text-[#64748b]">Vencimento</span>
                 <span className="font-bold text-amber-300">Dia {card.dueDay || '10'}</span>
+              </div>
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-[#64748b]">Fechamento</span>
+                {isValidClosingDay(card.closingDay)
+                  ? <span className="font-bold text-purple-300">Dia {card.closingDay}</span>
+                  : <span className="font-bold text-amber-300">Fechamento não informado</span>}
               </div>
               <div className="flex items-center gap-1.5">
                 {card.owner === 'eu'
@@ -260,6 +293,24 @@ function CardsManager({ cards, onAdd, onEdit, onDelete }) {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
+              <label className={labelCls}>Dia de Fechamento</label>
+              <input
+                type="number"
+                min="1"
+                max="31"
+                step="1"
+                className={inputCls}
+                placeholder="1 a 31"
+                value={form.closingDay}
+                onChange={e => setForm(p => ({ ...p, closingDay: e.target.value }))}
+              />
+              {!isValidClosingDay(form.closingDay) && (
+                <p role="alert" className="text-[10px] text-amber-300 mt-1">
+                  Informe um dia de fechamento entre 1 e 31 para salvar este cartão.
+                </p>
+              )}
+            </div>
+            <div>
               <label className={labelCls}>Limite Total (R$)</label>
               <CurrencyInput className={inputCls} placeholder="0,00" value={form.limitTotal} onChange={e => setForm(p => ({...p, limitTotal: e.target.value}))} />
             </div>
@@ -302,7 +353,7 @@ function CardsManager({ cards, onAdd, onEdit, onDelete }) {
       )}
 
       {deleteTarget && (
-        <DeleteConfirm label={deleteTarget.name} onCancel={() => setDeleteTarget(null)} onConfirm={() => { onDelete(deleteTarget.id); setDeleteTarget(null); }} />
+        <DeleteConfirm label={deleteTarget.name} onCancel={() => setDeleteTarget(null)} onConfirm={() => onDelete(deleteTarget.id)} />
       )}
     </div>
   );
@@ -438,7 +489,7 @@ function AccountsManager({ accounts, onAdd, onEdit, onDelete }) {
       )}
 
       {deleteTarget && (
-        <DeleteConfirm label={deleteTarget.name} onCancel={() => setDeleteTarget(null)} onConfirm={() => { onDelete(deleteTarget.id); setDeleteTarget(null); }} />
+        <DeleteConfirm label={deleteTarget.name} onCancel={() => setDeleteTarget(null)} onConfirm={() => onDelete(deleteTarget.id)} />
       )}
     </div>
   );
@@ -493,7 +544,7 @@ function CategoriesManager({ categories, onAdd, onEdit, onDelete }) {
             <TrendingDown size={14} className="text-rose-400" />
             <h5 className="text-xs font-bold text-rose-300 uppercase tracking-wider">Saídas / Despesas ({expenses.length})</h5>
           </div>
-          {expenses.map(c => <CategoryRow key={c.id || c.value} cat={c} />)}
+          {expenses.map(c => <CategoryRow key={getCategoryIdentity(c)} cat={c} />)}
           {expenses.length === 0 && <p className="text-xs text-[#475569] py-4 text-center border border-dashed border-[#192234] rounded-xl">Nenhuma categoria de despesa.</p>}
         </div>
         <div className="space-y-2">
@@ -501,7 +552,7 @@ function CategoriesManager({ categories, onAdd, onEdit, onDelete }) {
             <TrendingUp size={14} className="text-emerald-400" />
             <h5 className="text-xs font-bold text-emerald-300 uppercase tracking-wider">Entradas / Receitas ({incomes.length})</h5>
           </div>
-          {incomes.map(c => <CategoryRow key={c.id || c.value} cat={c} />)}
+          {incomes.map(c => <CategoryRow key={getCategoryIdentity(c)} cat={c} />)}
           {incomes.length === 0 && <p className="text-xs text-[#475569] py-4 text-center border border-dashed border-[#192234] rounded-xl">Nenhuma categoria de receita.</p>}
         </div>
       </div>
@@ -544,7 +595,13 @@ function CategoriesManager({ categories, onAdd, onEdit, onDelete }) {
       )}
 
       {deleteTarget && (
-        <DeleteConfirm label={deleteTarget.name || deleteTarget.label} onCancel={() => setDeleteTarget(null)} onConfirm={() => { onDelete(deleteTarget.id || deleteTarget.value); setDeleteTarget(null); }} />
+        <DeleteConfirm
+          label={deleteTarget.name || deleteTarget.label}
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={() => deleteTarget.id
+            ? onDelete(deleteTarget.id, deleteTarget.type)
+            : { ok: false, message: 'Esta categoria não possui ID e não pode ser excluída com segurança.' }}
+        />
       )}
     </div>
   );
@@ -679,7 +736,7 @@ function RecurringManager({ items, onAdd, onEdit, onDelete }) {
       )}
 
       {deleteTarget && (
-        <DeleteConfirm label={deleteTarget.name} onCancel={() => setDeleteTarget(null)} onConfirm={() => { onDelete(deleteTarget.id); setDeleteTarget(null); }} />
+        <DeleteConfirm label={deleteTarget.name} onCancel={() => setDeleteTarget(null)} onConfirm={() => onDelete(deleteTarget.id)} />
       )}
     </div>
   );

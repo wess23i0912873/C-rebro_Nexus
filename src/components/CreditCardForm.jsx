@@ -1,27 +1,23 @@
 import React, { useState, useMemo } from 'react';
 import { 
   CreditCard, 
-  Calendar, 
-  ShoppingBag, 
-  Layers, 
   AlertTriangle, 
   PlusCircle, 
-  Sparkles,
-  CheckCircle2,
   Clock,
-  ArrowRight
 } from 'lucide-react';
 import { EXPENSE_CATEGORIES } from '../constants/categories';
 import CurrencyInput from './CurrencyInput';
 import FloatingSelect from './FloatingSelect';
 import { generateCreditCardInstallments } from '../lib/creditCardEngine';
+import { toCivilISODate } from '../lib/dateUtils';
+import { exceedsAvailableCardLimit, getAvailableCardLimit, isValidClosingDay } from './remediationRules';
 
 export default function CreditCardForm({ 
   cards = [], 
   categories = [], 
   onSubmit 
 }) {
-  const today = new Date().toISOString().split('T')[0];
+  const today = toCivilISODate(new Date());
 
   const [formData, setFormData] = useState({
     date: today,
@@ -35,6 +31,7 @@ export default function CreditCardForm({
 
   const [errors, setErrors] = useState({});
   const [missingFields, setMissingFields] = useState([]);
+  const [validationKind, setValidationKind] = useState('fields');
   const [showValidationModal, setShowValidationModal] = useState(false);
 
   // Categorias de Despesa
@@ -76,16 +73,12 @@ export default function CreditCardForm({
   }, [formData, selectedCard]);
 
   const limitAvailable = useMemo(() => {
-    if (!selectedCard) return 0;
-    const total = parseFloat(selectedCard.limitTotal) || 0;
-    const used = parseFloat(selectedCard.limitUsed) || 0;
-    return Math.max(0, Math.round((total - used) * 100) / 100);
+    return getAvailableCardLimit(selectedCard) ?? 0;
   }, [selectedCard]);
 
   const isExceedingLimit = useMemo(() => {
-    const totalVal = parseFloat(formData.value) || 0;
-    return totalVal > limitAvailable && limitAvailable > 0;
-  }, [formData.value, limitAvailable]);
+    return exceedsAvailableCardLimit(formData.value, selectedCard);
+  }, [formData.value, selectedCard]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -124,6 +117,7 @@ export default function CreditCardForm({
     }
 
     if (missing.length > 0) {
+      setValidationKind('fields');
       setMissingFields(missing);
       setErrors(newErrors);
       setShowValidationModal(true);
@@ -131,7 +125,15 @@ export default function CreditCardForm({
     }
 
     if (!selectedCard) {
+      setValidationKind('fields');
       setMissingFields(['Nenhum cartão cadastrado na Central de Controle']);
+      setShowValidationModal(true);
+      return;
+    }
+
+    if (exceedsAvailableCardLimit(numVal, selectedCard)) {
+      setValidationKind('limit');
+      setMissingFields([`Compra excede o limite disponível de ${formatBRL(limitAvailable)}. Ajuste o valor ou selecione outro cartão.`]);
       setShowValidationModal(true);
       return;
     }
@@ -372,6 +374,12 @@ export default function CreditCardForm({
 
           </div>
 
+          {selectedCard && !isValidClosingDay(selectedCard.closingDay) && (
+            <p role="alert" className="text-xs text-amber-300">
+              Este cartão legado não tem dia de fechamento cadastrado. Atualize-o na Central de Controle para evitar uma previsão incorreta das faturas.
+            </p>
+          )}
+
           {/* PREVIEW INTERATIVO DA PROJEÇÃO DE PARCELAS */}
           {installmentPreview && (
             <div className="p-3 rounded-2xl bg-purple-950/20 border border-purple-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs animate-fade-in">
@@ -407,14 +415,16 @@ export default function CreditCardForm({
 
       {/* Modal de Validação */}
       {showValidationModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
-          <div className="bg-[#0b0f19] border border-red-500/40 rounded-2xl p-5 max-w-sm w-full space-y-4 shadow-[0_0_30px_rgba(239,68,68,0.2)]">
+        <div className="fixed inset-0 z-[100] flex items-start sm:items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in overflow-y-auto">
+          <div className="bg-[#0b0f19] border border-red-500/40 rounded-2xl p-5 max-w-sm w-full max-h-[90vh] overflow-y-auto my-auto space-y-4 shadow-[0_0_30px_rgba(239,68,68,0.2)]">
             <div className="flex items-center gap-3 text-red-400">
               <AlertTriangle size={20} />
-              <h5 className="font-bold text-white text-sm">Campos Obrigatórios</h5>
+              <h5 className="font-bold text-white text-sm">{validationKind === 'limit' ? 'Limite insuficiente' : 'Campos obrigatórios'}</h5>
             </div>
             <p className="text-xs text-[#94a3b8]">
-              Por favor, preencha os seguintes campos para lançar a compra no cartão:
+              {validationKind === 'limit'
+                ? 'A compra não foi lançada. Revise o limite disponível do cartão.'
+                : 'Por favor, preencha os campos necessários para lançar a compra no cartão.'}
             </p>
             <ul className="list-disc list-inside text-xs text-red-300 space-y-1">
               {missingFields.map((f, i) => (

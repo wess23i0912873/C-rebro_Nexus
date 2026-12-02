@@ -1,27 +1,20 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState } from 'react';
 import { 
   CreditCard, 
   ArrowUpRight, 
   ArrowDownRight, 
-  Calendar, 
   ChevronDown, 
   ChevronUp, 
-  AlertTriangle,
-  Clock,
-  Sparkles,
-  PieChart as PieIcon,
   Percent,
-  CheckCircle2,
-  Inbox,
-  Plus
 } from 'lucide-react';
 import VisualDateRangePicker from './VisualDateRangePicker';
 import CardVisual from './CardVisual';
+import { getCardInvoiceTotals, getCardTransactionsTotalInRange, getFinancialPeriodTotals, isPaidTransaction, isValidClosingDay } from './remediationRules';
+import { getCivilMonthKey, isCivilDateInRange } from '../lib/dateUtils';
 
 export default function CardsModule({ 
   cards = [], 
-  transactions = [], 
-  bankAccounts = [] 
+  transactions = []
 }) {
   const activeCards = cards || [];
 
@@ -32,7 +25,6 @@ export default function CardsModule({
   
   // Estado específico de Mês para Comprometimento de Renda
   const [selectedComprometimentoMonth, setSelectedComprometimentoMonth] = useState(null);
-  const [rankingCartoesRange, setRankingCartoesRange] = useState({ start: null, end: null });
 
   // Estado dos Accordions dos Cartões
   const [expandedCards, setExpandedCards] = useState({});
@@ -44,21 +36,13 @@ export default function CardsModule({
   // Helper para filtrar transações por intervalo de datas
   const filterByRange = (txList, range) => {
     if (!range.start || !range.end) return txList;
-    const start = new Date(range.start).setHours(0, 0, 0, 0);
-    const end = new Date(range.end).setHours(23, 59, 59, 999);
-    return txList.filter(t => {
-      if (!t.date) return false;
-      const tDate = new Date(t.date).getTime();
-      return tDate >= start && tDate <= end;
-    });
+    return txList.filter(t => isCivilDateInRange(t.date, range.start, range.end));
   };
 
   // Verificação de Filtros Ativos
   const isCartoesTotalFiltered = Boolean(cartoesTotalRange.start && cartoesTotalRange.end);
   const isEntradasFiltered = Boolean(entradasRange.start && entradasRange.end);
   const isSaidasFiltered = Boolean(saidasRange.start && saidasRange.end);
-  const isComprometimentoFiltered = Boolean(selectedComprometimentoMonth);
-  const isRankingCartoesFiltered = Boolean(rankingCartoesRange.start && rankingCartoesRange.end);
 
   // Título Dinâmico em Português
   const getComprometimentoMonthTitle = () => {
@@ -72,12 +56,18 @@ export default function CardsModule({
   };
 
   // Somatório das faturas atuais dos cartões reais
-  const sumCurrentBills = activeCards.reduce((acc, c) => acc + (parseFloat(c.currentBill !== undefined ? c.currentBill : c.limitUsed || 0)), 0);
-  const sumNextBills = activeCards.reduce((acc, c) => acc + (parseFloat(c.nextBill !== undefined ? c.nextBill : (c.limitUsed ? c.limitUsed * 0.5 : 0))), 0);
+  const commitmentMonth = selectedComprometimentoMonth || new Date();
+  const commitmentMonthKey = getCivilMonthKey(commitmentMonth);
+  const { current: sumCurrentBills, next: sumNextBills } = getCardInvoiceTotals(
+    transactions,
+    activeCards,
+    commitmentMonth
+  );
+  const incomeForCommitment = getFinancialPeriodTotals(transactions, {}, commitmentMonthKey).income;
 
   // Totais Reais de Entradas e Saídas
   const filteredIncomeTxs = filterByRange(
-    transactions.filter(t => t.type === 'income' || t.type === 'receita'),
+    transactions.filter(t => (t.type === 'income' || t.type === 'receita') && isPaidTransaction(t)),
     entradasRange
   );
   const totalEntradas = Math.round(
@@ -85,50 +75,21 @@ export default function CardsModule({
   ) / 100;
 
   const filteredExpenseTxs = filterByRange(
-    transactions.filter(t => t.type === 'expense' || t.type === 'despesa'),
+    transactions.filter(t => (t.type === 'expense' || t.type === 'despesa') && isPaidTransaction(t)),
     saidasRange
   );
   const totalSaidas = Math.round(
     filteredExpenseTxs.reduce((sum, t) => sum + (parseFloat(t.value) || 0), 0) * 100
   ) / 100;
 
-  const totalGastoCartoes = isCartoesTotalFiltered ? sumCurrentBills : sumCurrentBills;
+  const totalGastoCartoes = isCartoesTotalFiltered
+    ? getCardTransactionsTotalInRange(transactions, activeCards, cartoesTotalRange)
+    : getCardInvoiceTotals(transactions, activeCards).current;
   const faturasVigente = sumCurrentBills;
   const faturasProximo = sumNextBills;
 
-  const comprometidoVigentePercent = totalEntradas > 0 ? ((faturasVigente / totalEntradas) * 100).toFixed(1) : '0.0';
-  const comprometidoProximoPercent = totalEntradas > 0 ? ((faturasProximo / totalEntradas) * 100).toFixed(1) : '0.0';
-
-  // Ranking dinâmico de cartões
-  const dynamicCardRanking = useMemo(() => {
-    const cardTxs = isRankingCartoesFiltered
-      ? filterByRange(transactions.filter(t => (t.type === 'expense' || t.type === 'despesa') && parseFloat(t.value) > 0), rankingCartoesRange)
-      : transactions.filter(t => (t.type === 'expense' || t.type === 'despesa') && parseFloat(t.value) > 0);
-
-    if (cardTxs.length === 0) return [];
-
-    const catMap = {};
-    let total = 0;
-    cardTxs.forEach(t => {
-      const cat = t.category || 'Outros';
-      const val = parseFloat(t.value) || 0;
-      catMap[cat] = (catMap[cat] || 0) + val;
-      total += val;
-    });
-
-    const colors = ['#00ff87', '#10b981', '#059669', '#047857', '#064e3b'];
-    return Object.entries(catMap)
-      .map(([category, amount], idx) => ({
-        icon: '🏷️',
-        category,
-        amount: Math.round(amount * 100) / 100,
-        percentage: total > 0 ? parseFloat(((amount / total) * 100).toFixed(1)) : 0,
-        color: colors[idx % colors.length]
-      }))
-      .sort((a, b) => b.amount - a.amount);
-  }, [transactions, isRankingCartoesFiltered, rankingCartoesRange]);
-
-  const rankingTotal = dynamicCardRanking.reduce((acc, curr) => acc + curr.amount, 0);
+  const comprometidoVigentePercent = incomeForCommitment > 0 ? ((faturasVigente / incomeForCommitment) * 100).toFixed(1) : '0.0';
+  const comprometidoProximoPercent = incomeForCommitment > 0 ? ((faturasProximo / incomeForCommitment) * 100).toFixed(1) : '0.0';
 
   // Formatação BRL
   const formatBRL = (val) => {
@@ -196,7 +157,7 @@ export default function CardsModule({
             </h3>
             <p className="text-[11px] text-[#64748b] font-mono mt-2 flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-              {isEntradasFiltered ? 'Filtro por período aplicado' : 'Faturamento total do período'}
+              {isEntradasFiltered ? 'Filtro por período aplicado' : 'Receitas pagas no período'}
             </p>
           </div>
         </div>
@@ -225,7 +186,7 @@ export default function CardsModule({
             </h3>
             <p className="text-[11px] text-[#64748b] font-mono mt-2 flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-              {isSaidasFiltered ? 'Filtro por período aplicado' : 'Despesas totais do período'}
+              {isSaidasFiltered ? 'Filtro por período aplicado' : 'Despesas pagas no período'}
             </p>
           </div>
         </div>
@@ -274,7 +235,7 @@ export default function CardsModule({
             </div>
             <div className="flex justify-between text-[11px] text-[#64748b]">
               <span>Comprometimento: <strong className="text-white">{comprometidoVigentePercent}%</strong></span>
-              <span>Renda: {formatBRL(totalEntradas)}</span>
+              <span>Renda do mês: {formatBRL(incomeForCommitment)}</span>
             </div>
           </div>
 
@@ -294,7 +255,7 @@ export default function CardsModule({
             </div>
             <div className="flex justify-between text-[11px] text-[#64748b]">
               <span>Comprometimento: <strong className="text-white">{comprometidoProximoPercent}%</strong></span>
-              <span>Renda: {formatBRL(totalEntradas)}</span>
+              <span>Renda do mês: {formatBRL(incomeForCommitment)}</span>
             </div>
           </div>
         </div>
@@ -357,6 +318,11 @@ export default function CardsModule({
                         <p className="text-xs text-[#64748b] font-mono mt-0.5">
                           {card.digits ? `Final ${card.digits}` : 'Cartão Ativo'} • Vencimento: dia {card.dueDay || '10'}
                         </p>
+                        {!isValidClosingDay(card.closingDay) && (
+                          <p role="status" className="text-[10px] text-amber-300 mt-1">
+                            Fechamento não informado — revise o cadastro do cartão.
+                          </p>
+                        )}
                       </div>
                     </div>
 

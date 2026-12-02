@@ -7,20 +7,19 @@ import {
   Zap, 
   Sparkles, 
   Wallet,
-  ArrowRight,
   ArrowLeftRight,
   Layers,
-  Check
 } from 'lucide-react';
 import BankIcon from './BankIcon';
 import CurrencyInput from './CurrencyInput';
+import { getAllocationStatus } from './remediationRules';
+import { toCivilISODate } from '../lib/dateUtils';
 
 export default function ReconciliationModal({
   isOpen,
   onClose,
   bankAccounts = [],
-  onAddTransaction,
-  onEditAccount
+  onAddTransaction
 }) {
   // Guarda os saldos reais digitados pelo usuário para cada conta { [accId]: string|number }
   const [realBalances, setRealBalances] = useState({});
@@ -61,7 +60,7 @@ export default function ReconciliationModal({
 
     const isIncome = diff > 0;
     const diffValue = Math.abs(diff);
-    const today = new Date().toISOString().split('T')[0];
+    const today = toCivilISODate(new Date());
 
     const adjustmentTransaction = {
       date: today,
@@ -87,7 +86,7 @@ export default function ReconciliationModal({
     if (Math.abs(diff) < 0.01) return;
 
     const diffValue = Math.abs(diff);
-    const today = new Date().toISOString().split('T')[0];
+    const today = toCivilISODate(new Date());
     const otherAccounts = bankAccounts.filter(a => a.id !== account.id);
     const selectedOtherId = transferTargets[account.id] || otherAccounts[0]?.id;
     const otherAccount = bankAccounts.find(a => a.id === selectedOtherId);
@@ -123,7 +122,9 @@ export default function ReconciliationModal({
   // 3. Executa o ajuste como Múltiplas Transferências (Concentração de Múltiplos Bancos)
   const handleMultiTransferAdjust = (account, diff) => {
     const allocations = multiAllocations[account.id] || {};
-    const today = new Date().toISOString().split('T')[0];
+    const allocationStatus = getAllocationStatus(diff, allocations);
+    if (!allocationStatus.canExecute) return;
+    const today = toCivilISODate(new Date());
     const isReceiving = diff > 0;
 
     let hasExecuted = false;
@@ -167,8 +168,8 @@ export default function ReconciliationModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-fade-in">
-      <div className="relative w-full max-w-3xl bg-[#080c14] border border-[#192234] rounded-3xl p-6 shadow-[0_20px_50px_rgba(0,0,0,0.95),0_0_30px_rgba(0,255,135,0.15)] space-y-6 max-h-[92vh] flex flex-col">
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-fade-in overflow-y-auto">
+      <div className="relative w-full max-w-3xl my-auto bg-[#080c14] border border-[#192234] rounded-3xl p-6 shadow-[0_20px_50px_rgba(0,0,0,0.95),0_0_30px_rgba(0,255,135,0.15)] space-y-6 max-h-[92vh] flex flex-col">
         
         {/* Header do Modal */}
         <div className="flex items-center justify-between pb-4 border-b border-[#192234] shrink-0">
@@ -224,11 +225,10 @@ export default function ReconciliationModal({
 
               const currentMode = transferModes[account.id] || 'single';
               const allocations = multiAllocations[account.id] || {};
-              const currentAllocatedSum = Math.round(
-                Object.values(allocations).reduce((acc, v) => acc + (parseFloat(v) || 0), 0) * 100
-              ) / 100;
-              const targetDiffAbs = Math.round(Math.abs(diff) * 100) / 100;
-              const remainingToAllocate = Math.round(Math.max(0, targetDiffAbs - currentAllocatedSum) * 100) / 100;
+              const allocationStatus = getAllocationStatus(diff, allocations);
+              const currentAllocatedSum = allocationStatus.allocated;
+              const targetDiffAbs = allocationStatus.target;
+              const remainingToAllocate = Math.max(0, allocationStatus.remaining);
 
               return (
                 <div 
@@ -373,7 +373,7 @@ export default function ReconciliationModal({
                                     <span className="text-[#94a3b8] font-semibold">
                                       {diff > 0 ? 'Quanto veio de cada banco?' : 'Quanto foi para cada banco?'}
                                     </span>
-                                    <span className={`font-mono font-bold ${currentAllocatedSum === targetDiffAbs ? 'text-[#00ff87]' : 'text-amber-400'}`}>
+                                    <span className={`font-mono font-bold ${allocationStatus.canExecute ? 'text-[#00ff87]' : 'text-amber-400'}`}>
                                       {formatBRL(currentAllocatedSum)} / {formatBRL(targetDiffAbs)}
                                     </span>
                                   </div>
@@ -424,7 +424,11 @@ export default function ReconciliationModal({
                                   </div>
 
                                   {/* Indicador de Status da Alocação */}
-                                  {currentAllocatedSum === targetDiffAbs ? (
+                                  {!allocationStatus.valid ? (
+                                    <p className="text-[10px] text-rose-400 font-semibold">
+                                      As alocações devem ser valores não negativos.
+                                    </p>
+                                  ) : allocationStatus.canExecute ? (
                                     <p className="text-[10px] text-[#00ff87] font-bold flex items-center gap-1 animate-fade-in">
                                       <CheckCircle2 size={12} />
                                       <span>100% da divergência distribuída entre as contas!</span>
@@ -459,10 +463,10 @@ export default function ReconciliationModal({
                             ) : (
                               <button
                                 type="button"
-                                disabled={currentAllocatedSum <= 0}
+                                disabled={!allocationStatus.canExecute}
                                 onClick={() => handleMultiTransferAdjust(account, diff)}
                                 className={`w-full py-2.5 px-3 rounded-xl font-bold text-xs transition-all cursor-pointer flex items-center justify-center gap-1.5 mt-2 ${
-                                  currentAllocatedSum > 0
+                                  allocationStatus.canExecute
                                     ? 'bg-cyan-500 hover:bg-cyan-400 text-black shadow-[0_0_15px_rgba(6,182,212,0.35)]'
                                     : 'bg-[#121927] text-[#64748b] border border-[#192234] cursor-not-allowed'
                                 }`}

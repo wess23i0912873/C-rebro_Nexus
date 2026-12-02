@@ -8,25 +8,29 @@ import {
   ArrowLeftRight, 
   X, 
   Search, 
-  MoreHorizontal,
-  ChevronRight,
   Layers
 } from 'lucide-react';
 import ImportAuditModal from './ImportAuditModal';
 import { processStatementFile } from '../lib/statementParser';
 import BankIcon from './BankIcon';
 import { PRESET_BANK_ICONS } from '../constants/assetOptions';
+import { canConfirmStatementImport, getSelectedBankAccount } from './remediationRules';
 
 // Os 4 bancos principais em destaque
 const PRIMARY_BANK_IDS = ['nubank', 'mercadopago', 'inter', 'itau'];
 
-export default function ImportStatementFlow({ onImportSuccess }) {
+export default function ImportStatementFlow({ bankAccounts = [], onImportSuccess }) {
   const [selectedBank, setSelectedBank] = useState(null);
+  const [selectedAccountId, setSelectedAccountId] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isOtherBanksModalOpen, setIsOtherBanksModalOpen] = useState(false);
   const [otherBankSearch, setOtherBankSearch] = useState('');
   
   const [parsedData, setParsedData] = useState(null);
+  const [importOutcome, setImportOutcome] = useState('');
+  const [isImportOutcomeError, setIsImportOutcomeError] = useState(false);
+  const [pendingDuplicateReview, setPendingDuplicateReview] = useState(null);
+  const [isRetryingDuplicates, setIsRetryingDuplicates] = useState(false);
   const [isError, setIsError] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   
@@ -53,6 +57,8 @@ export default function ImportStatementFlow({ onImportSuccess }) {
     if (!selectedBank) return false;
     return PRIMARY_BANK_IDS.includes(selectedBank.id);
   }, [selectedBank]);
+  const selectedAccount = getSelectedBankAccount(bankAccounts, selectedAccountId);
+  const canConfirmImport = canConfirmStatementImport(bankAccounts, selectedAccountId);
 
   // O 5º slot: se o usuário escolheu um banco "Outro", exibe ele no 5º slot
   const fifthSlotBank = useMemo(() => {
@@ -70,6 +76,9 @@ export default function ImportStatementFlow({ onImportSuccess }) {
   // Leitura e Parsing Real do Arquivo Enviado
   const handleFileProcess = useCallback(async (file) => {
     setIsProcessing(true);
+    setPendingDuplicateReview(null);
+    setImportOutcome('');
+    setIsImportOutcomeError(false);
     try {
       const data = await processStatementFile(file);
       setIsError(false);
@@ -102,15 +111,15 @@ export default function ImportStatementFlow({ onImportSuccess }) {
   }, [selectedBank]);
 
   const onDrop = useCallback((acceptedFiles) => {
-    if (!selectedBank) return;
+    if (!selectedBank || !canConfirmImport) return;
     if (acceptedFiles && acceptedFiles.length > 0) {
       handleFileProcess(acceptedFiles[0]);
     }
-  }, [selectedBank, handleFileProcess]);
+  }, [selectedBank, canConfirmImport, handleFileProcess]);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    disabled: !selectedBank || isProcessing,
+    disabled: !selectedBank || !canConfirmImport || isProcessing,
     multiple: false
   });
 
@@ -130,12 +139,93 @@ export default function ImportStatementFlow({ onImportSuccess }) {
     setIsModalOpen(true);
   };
 
-  const handleConfirmImport = () => {
-    if (parsedData && parsedData.transactions && onImportSuccess) {
-      onImportSuccess(parsedData.transactions, selectedBank);
+  const handleConfirmImport = async (reviewedTransactions) => {
+    try {
+      if (canConfirmImport && parsedData && parsedData.transactions && onImportSuccess) {
+        const transactionsToImport = reviewedTransactions || parsedData.transactions;
+        const callbackResult = await onImportSuccess(
+          transactionsToImport,
+          selectedBank,
+          selectedAccount,
+          {}
+        );
+        const duplicates = Array.isArray(callbackResult?.duplicates)
+          ? callbackResult.duplicates
+          : [];
+        const duplicateCount = duplicates.length || Number(callbackResult?.duplicateCount) || 0;
+        const errors = Array.isArray(callbackResult?.errors)
+          ? callbackResult.errors.map(error => typeof error === 'string' ? error : error?.message).filter(Boolean).join(' ')
+          : typeof callbackResult?.errors === 'string' ? callbackResult.errors : '';
+        if (duplicateCount > 0) {
+          setPendingDuplicateReview({
+            transactions: transactionsToImport,
+            duplicates,
+            duplicateCount,
+            errors,
+            bank: selectedBank,
+            account: selectedAccount
+          });
+          setImportOutcome('');
+        } else {
+          const failed = callbackResult?.ok === false;
+          setIsImportOutcomeError(failed);
+          setImportOutcome(callbackResult?.message || errors || (
+            failed ? 'A importação não foi concluída. Revise a conta selecionada e tente novamente.' : ''
+          ));
+        }
+      }
+    } catch (error) {
+      setIsImportOutcomeError(true);
+      setImportOutcome(error?.message || 'Falha ao importar o extrato. Tente novamente.');
+    } finally {
+      setIsModalOpen(false);
+      setParsedData(null);
     }
-    setIsModalOpen(false);
-    setParsedData(null);
+  };
+
+  const handleDuplicateDecision = async (includeDuplicates) => {
+    if (!pendingDuplicateReview) return;
+    if (!canConfirmStatementImport(bankAccounts, pendingDuplicateReview.account.id)) {
+      setImportOutcome('A conta selecionada não está mais disponível. Selecione uma conta válida e importe o extrato novamente.');
+      setIsImportOutcomeError(true);
+      setPendingDuplicateReview(null);
+      return;
+    }
+    if (!includeDuplicates) {
+      setPendingDuplicateReview(null);
+      setImportOutcome('Decisão registrada: os lançamentos duplicados não serão incluídos.');
+      setIsImportOutcomeError(false);
+      return;
+    }
+
+    setIsRetryingDuplicates(true);
+    let result;
+    try {
+      result = await onImportSuccess(
+        pendingDuplicateReview.transactions,
+        pendingDuplicateReview.bank,
+        pendingDuplicateReview.account,
+        { includeDuplicates: true }
+      );
+    } catch (error) {
+      setImportOutcome(error?.message || 'Não foi possível importar os duplicados.');
+      setIsImportOutcomeError(true);
+      setIsRetryingDuplicates(false);
+      return;
+    }
+    setIsRetryingDuplicates(false);
+    const errors = Array.isArray(result?.errors)
+      ? result.errors.map(error => typeof error === 'string' ? error : error?.message).filter(Boolean).join(' ')
+      : typeof result?.errors === 'string' ? result.errors : '';
+    if (result?.ok === false) {
+      setImportOutcome(result.message || errors || 'Não foi possível importar os duplicados.');
+      setIsImportOutcomeError(true);
+      return;
+    }
+
+    setPendingDuplicateReview(null);
+    setIsImportOutcomeError(false);
+    setImportOutcome(result?.message || 'Os lançamentos duplicados foram importados conforme solicitado.');
   };
 
   const handleDiscard = () => {
@@ -143,6 +233,7 @@ export default function ImportStatementFlow({ onImportSuccess }) {
     setParsedData(null);
     setIsError(false);
     setMismatchInfo(null);
+    setPendingDuplicateReview(null);
   };
 
   const handleSelectOtherBank = (bank) => {
@@ -238,12 +329,79 @@ export default function ImportStatementFlow({ onImportSuccess }) {
         </div>
       </div>
 
+      <div className="max-w-4xl mx-auto w-full">
+        <label htmlFor="statement-bank-account" className="block text-xs font-bold text-[#94a3b8] mb-2">
+          Conta de destino da importação
+        </label>
+        <select
+          id="statement-bank-account"
+          value={selectedAccountId}
+          onChange={event => setSelectedAccountId(event.target.value)}
+          disabled={bankAccounts.length === 0 || isProcessing}
+          className="w-full h-11 bg-[#0b0f19] border border-[#192234] rounded-xl px-3 text-sm text-white focus:outline-none focus:border-[#00ff87] disabled:opacity-60"
+        >
+          <option value="">Selecione uma conta cadastrada</option>
+          {bankAccounts.filter(account => account?.id).map(account => (
+            <option key={account.id} value={account.id}>{account.name || 'Conta bancária'}</option>
+          ))}
+        </select>
+        {!canConfirmImport && (
+          <p role="status" className="mt-2 text-xs text-amber-300">
+            Selecione uma conta bancária cadastrada antes de enviar o extrato.
+          </p>
+        )}
+      </div>
+
       {/* ÁREA DE UPLOAD (DROPZONE MINIMALISTA) */}
+      {importOutcome && (
+        <p role={isImportOutcomeError ? 'alert' : 'status'} className={`text-xs text-center ${isImportOutcomeError ? 'text-red-300' : 'text-amber-300'}`}>
+          {importOutcome}
+        </p>
+      )}
+      {pendingDuplicateReview && (
+        <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-3">
+          <div>
+            <h4 className="text-sm font-bold text-amber-200">Duplicados encontrados</h4>
+            <p className="text-xs text-amber-100/80">
+              A validação identificou {pendingDuplicateReview.duplicateCount} lançamento(s) já existentes. Escolha se deseja tentar novamente incluindo estes registros.
+            </p>
+          </div>
+          {pendingDuplicateReview.errors && (
+            <p role="alert" className="text-xs text-red-300">{pendingDuplicateReview.errors}</p>
+          )}
+          {pendingDuplicateReview.duplicates.length > 0 && (
+            <ul className="max-h-36 overflow-y-auto space-y-1 text-xs text-[#cbd5e1]">
+              {pendingDuplicateReview.duplicates.slice(0, 10).map((item, index) => (
+                <li key={item?.id || index}>
+                  {typeof item === 'string' ? item : item?.payee || item?.description || item?.date || `Lançamento duplicado ${index + 1}`}
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="flex flex-col sm:flex-row gap-2">
+            <button
+              type="button"
+              onClick={() => handleDuplicateDecision(false)}
+              className="flex-1 px-4 py-2 rounded-xl border border-[#192234] text-xs text-[#cbd5e1] hover:bg-[#121927]"
+            >
+              Manter sem duplicados
+            </button>
+            <button
+              type="button"
+              disabled={isRetryingDuplicates}
+              onClick={() => handleDuplicateDecision(true)}
+              className="flex-1 px-4 py-2 rounded-xl bg-amber-400 text-black text-xs font-bold disabled:opacity-60"
+            >
+              {isRetryingDuplicates ? 'Importando…' : 'Importar duplicados também'}
+            </button>
+          </div>
+        </div>
+      )}
       <div>
         <div
           {...getRootProps()}
           className={`relative rounded-3xl border-2 border-dashed p-10 text-center transition-all duration-300 flex flex-col items-center justify-center min-h-[200px] ${
-            !selectedBank
+            !selectedBank || !canConfirmImport
               ? 'border-[#192234] bg-[#080c14]/50 opacity-60 cursor-not-allowed'
               : isDragActive
               ? 'border-[#00ff87] bg-[#00ff87]/15 shadow-[0_0_40px_rgba(0,255,135,0.3)] scale-[1.01]'
@@ -252,14 +410,14 @@ export default function ImportStatementFlow({ onImportSuccess }) {
         >
           <input {...getInputProps()} />
 
-          {!selectedBank ? (
+          {!selectedBank || !canConfirmImport ? (
             /* Estado Bloqueado (Nenhum Banco Selecionado) */
             <div className="flex flex-col items-center space-y-3">
               <div className="w-14 h-14 rounded-2xl bg-[#121927] border border-[#192234] flex items-center justify-center text-[#64748b]">
                 <Lock size={26} />
               </div>
               <p className="text-sm text-[#94a3b8]">
-                Selecione um banco acima para enviar o extrato
+                Selecione um banco e uma conta cadastrada para enviar o extrato
               </p>
             </div>
           ) : (
@@ -283,8 +441,8 @@ export default function ImportStatementFlow({ onImportSuccess }) {
 
       {/* POP-UP / MODAL DE SELEÇÃO DE OUTROS BANCOS */}
       {isOtherBanksModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in">
-          <div className="relative w-full max-w-2xl bg-[#080c14] border border-[#192234] rounded-3xl p-6 shadow-[0_0_50px_rgba(0,0,0,0.9),0_0_30px_rgba(0,255,135,0.15)] space-y-5 max-h-[90vh] flex flex-col">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in overflow-y-auto">
+          <div className="relative w-full max-w-2xl my-auto bg-[#080c14] border border-[#192234] rounded-3xl p-6 shadow-[0_0_50px_rgba(0,0,0,0.9),0_0_30px_rgba(0,255,135,0.15)] space-y-5 max-h-[90vh] overflow-y-auto flex flex-col">
             
             {/* Header do Modal */}
             <div className="flex items-center justify-between pb-3 border-b border-[#192234] shrink-0">
@@ -371,8 +529,8 @@ export default function ImportStatementFlow({ onImportSuccess }) {
 
       {/* POP-UP DE DIVERGÊNCIA DE BANCO */}
       {mismatchInfo && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in">
-          <div className="relative w-full max-w-lg bg-[#0b0f19] border border-amber-500/40 rounded-3xl p-6 shadow-[0_0_50px_rgba(0,0,0,0.9),0_0_30px_rgba(245,158,11,0.2)] space-y-5">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in overflow-y-auto">
+          <div className="relative w-full max-w-lg my-auto max-h-[90vh] overflow-y-auto bg-[#0b0f19] border border-amber-500/40 rounded-3xl p-6 shadow-[0_0_50px_rgba(0,0,0,0.9),0_0_30px_rgba(245,158,11,0.2)] space-y-5">
             <div className="flex items-center gap-3 pb-3 border-b border-[#192234]">
               <div className="w-10 h-10 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center font-bold">
                 <AlertCircle size={22} />
@@ -431,6 +589,7 @@ export default function ImportStatementFlow({ onImportSuccess }) {
         isError={isError}
         onConfirm={handleConfirmImport}
         onDiscard={handleDiscard}
+        canConfirm={canConfirmImport}
       />
 
     </div>

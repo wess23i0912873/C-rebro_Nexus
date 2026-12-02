@@ -1,20 +1,32 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useRef, useCallback } from 'react';
 import Sidebar from './components/Sidebar';
 import FinancialNavTabs from './components/FinancialNavTabs';
-import Dashline from './components/Dashline';
-import CardsModule from './components/CardsModule';
-import PreenchimentoModule from './components/PreenchimentoModule';
-import SimulacaoModule from './components/SimulacaoModule';
-import ControlCenterModule from './components/ControlCenterModule';
 import LoginScreen from './components/LoginScreen';
 import SyncStatusBadge from './components/SyncStatusBadge';
 import { useLocalStorage } from './lib/useLocalStorage';
 import { Bell } from 'lucide-react';
 import { readSheetData, writeSheetData } from './lib/googleSheetsApi';
+import { applyTransactionToAccounts, splitPartialPayment } from './lib/transactionEngine';
+import { deriveCardLimits } from './lib/creditCardEngine';
+import {
+  countCategoryTransactionReferences,
+  countTransactionReferences,
+  remapAccountReferences,
+  renameCategoryReferences,
+} from './lib/relationshipEngine';
+import { findImportedDuplicates, prepareImportedTransactions } from './lib/importEngine';
+import { mergePendingChanges, pendingChangesConfirmed, stableStringify } from './lib/syncMerge';
+import { getSyncRetryDelay, hasUnsavedSyncChanges } from './lib/syncPolicy';
+import { createRecordId } from './lib/idGenerator';
 import { CONFIG } from './config';
 
 const DEFAULT_ACCOUNTS = [];
 const DEFAULT_CARDS = [];
+const Dashline = lazy(() => import('./components/Dashline'));
+const CardsModule = lazy(() => import('./components/CardsModule'));
+const PreenchimentoModule = lazy(() => import('./components/PreenchimentoModule'));
+const SimulacaoModule = lazy(() => import('./components/SimulacaoModule'));
+const ControlCenterModule = lazy(() => import('./components/ControlCenterModule'));
 
 const DEFAULT_CATEGORIES = [
   // Despesas
@@ -32,15 +44,6 @@ const DEFAULT_CATEGORIES = [
 
 const DEFAULT_RECURRING = [];
 const MOCK_TRANSACTIONS = [];
-const BACKOFF_DELAYS = [2000, 5000, 15000, 30000];
-
-function stableStringify(value) {
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
 
 function toSheetSnapshot({ bankAccounts, cards, transactions, recurringItems, categories }) {
   const snapshot = {
@@ -61,60 +64,6 @@ function normalizeSheetSnapshot(data = {}) {
     subscriptions: Array.isArray(data.subscriptions) ? data.subscriptions : [],
     categories: Array.isArray(data.categories) ? data.categories : [],
   };
-}
-
-function mergePendingChanges(base, local, remote) {
-  const merged = {};
-
-  Object.keys(remote).forEach(entity => {
-    const remoteById = new Map(remote[entity].map(record => [String(record.id), record]));
-    const localById = new Map(local[entity].map(record => [String(record.id), record]));
-    const baseById = base
-      ? new Map(base[entity].map(record => [String(record.id), record]))
-      : null;
-
-    if (!baseById) {
-      local[entity].forEach(record => {
-        const id = String(record.id);
-        if (!remoteById.has(id)) remoteById.set(id, record);
-      });
-    } else {
-      baseById.forEach((baseRecord, id) => {
-        const localRecord = localById.get(id);
-        if (!localRecord) {
-          remoteById.delete(id);
-        } else if (stableStringify(localRecord) !== stableStringify(baseRecord)) {
-          remoteById.set(id, localRecord);
-        }
-      });
-      localById.forEach((localRecord, id) => {
-        if (!baseById.has(id)) remoteById.set(id, localRecord);
-      });
-    }
-
-    merged[entity] = Array.from(remoteById.values());
-  });
-
-  return merged;
-}
-
-function pendingChangesConfirmed(base, local, remote) {
-  return Object.keys(local).every(entity => {
-    const baseById = new Map(base[entity].map(record => [String(record.id), record]));
-    const localById = new Map(local[entity].map(record => [String(record.id), record]));
-    const remoteById = new Map(remote[entity].map(record => [String(record.id), record]));
-
-    for (const [id, baseRecord] of baseById) {
-      if (!localById.has(id) && remoteById.has(id)) return false;
-      const localRecord = localById.get(id);
-      if (localRecord && stableStringify(localRecord) !== stableStringify(baseRecord)
-        && stableStringify(remoteById.get(id)) !== stableStringify(localRecord)) return false;
-    }
-    for (const [id, localRecord] of localById) {
-      if (!baseById.has(id) && stableStringify(remoteById.get(id)) !== stableStringify(localRecord)) return false;
-    }
-    return true;
-  });
 }
 
 export default function App() {
@@ -140,7 +89,7 @@ export default function App() {
   // ─── Estado de Sincronização com a Planilha Google ─────────────────────────
   const [syncedSnapshot, setSyncedSnapshot] = useLocalStorage('nexus_google_sheets_snapshot', null);
   const [lastSavedAt, setLastSavedAt] = useLocalStorage('nexus_last_saved_at', null);
-  const [syncStatus, setSyncStatus] = useState('saved'); // 'saved' | 'saving' | 'pending' | 'offline' | 'error'
+  const [syncStatus, setSyncStatus] = useState('pending'); // 'saved' | 'saving' | 'pending' | 'offline' | 'error'
   const [syncError, setSyncError] = useState('');
   const [syncRevision, setSyncRevision] = useState(0);
   const [remoteLoaded, setRemoteLoaded] = useState(false);
@@ -154,11 +103,16 @@ export default function App() {
   syncedSnapshotRef.current = syncedSnapshot;
   const localDataRef = useRef(null);
   localDataRef.current = { bankAccounts, cards, transactions, recurringItems, categories };
+  const authenticatedRef = useRef(isAuthenticated);
+  authenticatedRef.current = isAuthenticated;
+  const remoteLoadedRef = useRef(remoteLoaded);
+  remoteLoadedRef.current = remoteLoaded;
 
   // ─── Ações de Autenticação ─────────────────────────────────────────────────
   const handleLoginSuccess = useCallback((sessionData) => {
     setSession(sessionData);
     setSyncError('');
+    setSyncStatus('pending');
     setRemoteLoaded(false);
     setSyncRevision(v => v + 1);
   }, [setSession]);
@@ -201,6 +155,10 @@ export default function App() {
       setRemoteLoaded(true);
       setSyncError('');
       retryCountRef.current = 0;
+      if (retryTimeoutRef.current) {
+        clearTimeout(retryTimeoutRef.current);
+        retryTimeoutRef.current = null;
+      }
 
       if (hasPendingChanges) {
         setSyncStatus('pending');
@@ -223,6 +181,14 @@ export default function App() {
       } else {
         setSyncError(error instanceof Error ? error.message : String(error));
         setSyncStatus('error');
+        const count = retryCountRef.current;
+        const delay = getSyncRetryDelay(count);
+        retryCountRef.current = count + 1;
+        if (retryTimeoutRef.current) clearTimeout(retryTimeoutRef.current);
+        retryTimeoutRef.current = setTimeout(() => {
+          retryTimeoutRef.current = null;
+          loadRemoteData();
+        }, delay);
       }
     } finally {
       loadingRef.current = false;
@@ -284,10 +250,13 @@ export default function App() {
   // ─── Aviso beforeunload ao Fechar com Alterações Não Salvas ─────────────────
   useEffect(() => {
     const handleBeforeUnload = (event) => {
-      const hasUnsavedChanges = writingRef.current || (
-        syncedSnapshotRef.current &&
-        stableStringify(toSheetSnapshot(localDataRef.current)) !== stableStringify(syncedSnapshotRef.current)
-      );
+      const currentSnapshot = toSheetSnapshot(localDataRef.current);
+      const baseline = syncedSnapshotRef.current;
+      const hasUnsavedChanges = hasUnsavedSyncChanges(currentSnapshot, baseline, {
+        authenticated: authenticatedRef.current,
+        remoteLoaded: remoteLoadedRef.current,
+        writing: writingRef.current,
+      });
       if (hasUnsavedChanges) {
         event.preventDefault();
         event.returnValue = '';
@@ -324,7 +293,11 @@ export default function App() {
       if (writingRef.current) return;
       const snapshot = toSheetSnapshot(localDataRef.current);
       const base = syncedSnapshotRef.current;
-      if (!base || stableStringify(snapshot) === stableStringify(base)) {
+      if (!base) {
+        setSyncStatus('pending');
+        return;
+      }
+      if (stableStringify(snapshot) === stableStringify(base)) {
         setSyncStatus('saved');
         return;
       }
@@ -370,7 +343,7 @@ export default function App() {
 
           // Backoff exponencial para nova tentativa
           const count = retryCountRef.current;
-          const delay = BACKOFF_DELAYS[Math.min(count, BACKOFF_DELAYS.length - 1)];
+          const delay = getSyncRetryDelay(count);
           retryCountRef.current = count + 1;
           if (retryTimeoutRef.current) clearTimeout(retryTimeoutRef.current);
           retryTimeoutRef.current = setTimeout(() => {
@@ -390,31 +363,50 @@ export default function App() {
   // Cartões
   const handleAddCard = (card) => setCards(prev => [...prev, card]);
   const handleEditCard = (updated) => setCards(prev => prev.map(c => c.id === updated.id ? updated : c));
-  const handleDeleteCard = (id) => setCards(prev => prev.filter(c => c.id !== id));
+  const handleDeleteCard = (id) => {
+    const linkedCount = countTransactionReferences(id, transactions, 'card');
+    if (linkedCount > 0) {
+      return { ok: false, message: `Não é possível excluir: ${linkedCount} lançamento(ões) está(ão) vinculado(s) a este cartão.` };
+    }
+    setCards(prev => prev.filter(c => c.id !== id));
+    return { ok: true };
+  };
 
   // Contas Bancárias
   const handleAddAccount = (acc) => setBankAccounts(prev => [...prev, acc]);
   const handleEditAccount = (updated, oldAccount) => {
-    setBankAccounts(prev => prev.map(a => a.id === updated.id ? updated : a));
+    setBankAccounts(prev => prev.map(a => a.id === oldAccount?.id ? updated : a));
     if (oldAccount && oldAccount.id !== updated.id) {
-      setTransactions(prev => prev.map(t => t.accountId === oldAccount.id ? { ...t, accountId: updated.id } : t));
+      setTransactions(prev => remapAccountReferences(prev, oldAccount.id, updated.id));
     }
   };
-  const handleDeleteAccount = (id) => setBankAccounts(prev => prev.filter(a => a.id !== id));
+  const handleDeleteAccount = (id) => {
+    const linkedCount = countTransactionReferences(id, transactions);
+    if (linkedCount > 0) {
+      return { ok: false, message: `Não é possível excluir: ${linkedCount} lançamento(ões) está(ão) vinculado(s) a esta conta.` };
+    }
+    setBankAccounts(prev => prev.filter(a => a.id !== id));
+    return { ok: true };
+  };
 
   // Categorias (com propagação imediata para todo o extrato)
   const handleAddCategory = (cat) => setCategories(prev => [...prev, cat]);
-  const handleEditCategory = (updated, oldCategory) => {
-    setCategories(prev => prev.map(c => ((c.id && c.id === updated.id) || c.value === (oldCategory?.value || updated.value)) ? updated : c));
-    
-    const oldName = oldCategory?.name || oldCategory?.value;
-    const newName = updated.name || updated.value;
-    if (oldName && newName && oldName !== newName) {
-      setTransactions(prev => prev.map(t => (t.category === oldName || t.category === oldCategory?.value) ? { ...t, category: newName } : t));
-    }
+  const handleEditCategory = updated => {
+    const result = renameCategoryReferences(categories, transactions, updated);
+    if (!result.changed) return { ok: false, message: 'A categoria não foi encontrada.' };
+    setCategories(result.categories);
+    if (result.transactions !== transactions) setTransactions(result.transactions);
+    return { ok: true };
   };
-  const handleDeleteCategory = (idOrValue) => {
-    setCategories(prev => prev.filter(c => (c.id !== idOrValue && c.value !== idOrValue && c.name !== idOrValue)));
+  const handleDeleteCategory = id => {
+    const category = categories.find(c => c.id === id);
+    if (!category) return { ok: false, message: 'A categoria não foi encontrada.' };
+    const linkedCount = countCategoryTransactionReferences(category, transactions);
+    if (linkedCount > 0) {
+      return { ok: false, message: `Não é possível excluir: ${linkedCount} lançamento(ões) está(ão) vinculado(s) a esta categoria.` };
+    }
+    setCategories(prev => prev.filter(c => c.id !== id));
+    return { ok: true };
   };
 
   // Itens Recorrentes
@@ -424,42 +416,20 @@ export default function App() {
 
   const executeLocalAdd = (preparedTx) => {
     setTransactions(prev => [preparedTx, ...prev]);
-    if (preparedTx.status !== 'paid' || preparedTx.paymentMethod === 'credit') return;
-    setBankAccounts(prev => prev.map(account => {
-      if (preparedTx.type === 'transfer') {
-        if (account.id === preparedTx.accountId) return { ...account, balance: account.balance - preparedTx.value };
-        if (account.id === preparedTx.destinationAccountId) return { ...account, balance: account.balance + preparedTx.value };
-        return account;
-      }
-      if (account.id !== preparedTx.accountId) return account;
-      const diff = preparedTx.type === 'income' ? preparedTx.value : -preparedTx.value;
-      return { ...account, balance: account.balance + diff };
-    }));
+    setBankAccounts(prev => applyTransactionToAccounts(prev, preparedTx));
   };
 
   // Adicionar Lançamento
   const handleAddTransaction = async (newTx) => {
-    const uniqueId = `t-${Date.now()}`;
+    const uniqueId = createRecordId('t');
     executeLocalAdd({ id: uniqueId, origin: 'manual', ...newTx });
   };
 
   // Adicionar Compra Parcelada no Cartão de Crédito
-  const handleAddCardPurchase = ({ purchaseData, installments, card }) => {
+  const handleAddCardPurchase = ({ installments }) => {
     if (!installments || installments.length === 0) return;
 
     setTransactions(prev => [...installments, ...prev]);
-
-    // Atualiza o limite usado do cartão sem debitar a conta bancária
-    if (card && purchaseData.value) {
-      setCards(prevCards => prevCards.map(c => {
-        if (c.id === card.id) {
-          const currentUsed = parseFloat(c.limitUsed) || 0;
-          const newUsed = Math.round((currentUsed + purchaseData.value) * 100) / 100;
-          return { ...c, limitUsed: newUsed };
-        }
-        return c;
-      }));
-    }
   };
 
   // Excluir Compra Completa no Cartão (Todas as parcelas)
@@ -467,21 +437,7 @@ export default function App() {
     const txsToDelete = transactions.filter(t => t.purchaseId === purchaseId);
     if (txsToDelete.length === 0) return;
 
-    const cardId = txsToDelete[0]?.cardId;
-    const totalPurchaseVal = txsToDelete.reduce((sum, t) => sum + (parseFloat(t.value) || 0), 0);
-
     setTransactions(prev => prev.filter(t => t.purchaseId !== purchaseId));
-
-    if (cardId) {
-      setCards(prevCards => prevCards.map(c => {
-        if (c.id === cardId) {
-          const currentUsed = parseFloat(c.limitUsed) || 0;
-          const newUsed = Math.max(0, Math.round((currentUsed - totalPurchaseVal) * 100) / 100);
-          return { ...c, limitUsed: newUsed };
-        }
-        return c;
-      }));
-    }
   };
 
   // Atualizar Status do Lançamento (ex: Marcar como Pago ou Pendente)
@@ -499,28 +455,10 @@ export default function App() {
 
     if (oldStatus !== newStatus) {
       setBankAccounts(prevAccounts => {
-        let accounts = [...prevAccounts];
-        const isBecomingPaid = newStatus === 'paid';
-        const multiplier = isBecomingPaid ? 1 : -1;
-
-        if (targetTx.type === 'transfer') {
-          accounts = accounts.map(acc => {
-            if (acc.id === targetTx.accountId) {
-              return { ...acc, balance: Math.round((acc.balance - (targetTx.value * multiplier)) * 100) / 100 };
-            }
-            if (acc.id === targetTx.destinationAccountId) {
-              return { ...acc, balance: Math.round((acc.balance + (targetTx.value * multiplier)) * 100) / 100 };
-            }
-            return acc;
-          });
-        } else {
-          accounts = accounts.map(acc => {
-            if (acc.id === targetTx.accountId) {
-              const diff = targetTx.type === 'income' ? (targetTx.value * multiplier) : -(targetTx.value * multiplier);
-              return { ...acc, balance: Math.round((acc.balance + diff) * 100) / 100 };
-            }
-            return acc;
-          });
+        let accounts = prevAccounts;
+        if (oldStatus === 'paid') accounts = applyTransactionToAccounts(accounts, targetTx, -1);
+        if (newStatus === 'paid') {
+          accounts = applyTransactionToAccounts(accounts, { ...targetTx, status: 'paid' });
         }
         return accounts;
       });
@@ -546,36 +484,9 @@ export default function App() {
 
     if (oldTx) {
       setBankAccounts(prevAccounts => {
-        let accounts = [...prevAccounts];
-        
-        // Reverter impacto do status antigo
-        if (oldTx.status === 'paid') {
-          if (oldTx.type === 'transfer') {
-            accounts = accounts.map(acc => {
-              if (acc.id === oldTx.accountId) return { ...acc, balance: Math.round((acc.balance + oldTx.value) * 100) / 100 };
-              if (acc.id === oldTx.destinationAccountId) return { ...acc, balance: Math.round((acc.balance - oldTx.value) * 100) / 100 };
-              return acc;
-            });
-          } else {
-            const oldDiff = oldTx.type === 'income' ? -oldTx.value : oldTx.value;
-            accounts = accounts.map(acc => acc.id === oldTx.accountId ? { ...acc, balance: Math.round((acc.balance + oldDiff) * 100) / 100 } : acc);
-          }
-        }
-        
-        // Aplicar impacto do novo status
-        if (updatedTx.status === 'paid') {
-          if (updatedTx.type === 'transfer') {
-            accounts = accounts.map(acc => {
-              if (acc.id === updatedTx.accountId) return { ...acc, balance: Math.round((acc.balance - updatedTx.value) * 100) / 100 };
-              if (acc.id === updatedTx.destinationAccountId) return { ...acc, balance: Math.round((acc.balance + updatedTx.value) * 100) / 100 };
-              return acc;
-            });
-          } else {
-            const newDiff = updatedTx.type === 'income' ? updatedTx.value : -updatedTx.value;
-            accounts = accounts.map(acc => acc.id === updatedTx.accountId ? { ...acc, balance: Math.round((acc.balance + newDiff) * 100) / 100 } : acc);
-          }
-        }
-        
+        let accounts = prevAccounts;
+        if (oldTx.status === 'paid') accounts = applyTransactionToAccounts(accounts, oldTx, -1);
+        if (updatedTx.status === 'paid') accounts = applyTransactionToAccounts(accounts, updatedTx);
         return accounts;
       });
     }
@@ -583,42 +494,30 @@ export default function App() {
 
   // Confirmar Pagamento de Lembrete (Total vs Parcial)
   const handleConfirmPayment = async (reminderTx, { paymentDate, paidValue, accountId }) => {
-    const isTotal = paidValue >= reminderTx.value;
+    const paidCents = Math.round(Number(paidValue) * 100);
+    const dueCents = Math.round(Number(reminderTx.value) * 100);
+    if (!Number.isFinite(paidCents) || paidCents <= 0 || paidCents > dueCents) {
+      window.alert('Informe um valor maior que zero e igual ou menor que o valor devido.');
+      return false;
+    }
 
-    if (isTotal) {
-      // Pagamento Total: Altera status para 'paid', atualiza data, valor e conta bancária
+    if (paidCents === dueCents) {
       const updatedTx = {
         ...reminderTx,
         date: paymentDate,
-        value: paidValue,
         accountId: accountId || reminderTx.accountId,
         status: 'paid'
       };
       await handleEditTransaction(updatedTx);
+      return true;
     } else {
-      // Pagamento Parcial:
-      // 1. Atualiza a transação pendente existente com o valor restante
-      const remainingValue = Math.max(0, parseFloat((reminderTx.value - paidValue).toFixed(2)));
-      const updatedPendingTx = {
-        ...reminderTx,
-        value: remainingValue
-      };
-
-      // 2. Cria nova transação para a parcela quitada com status 'paid'
-      const paidTx = {
-        id: `t-pay-${Date.now()}`,
-        date: paymentDate,
-        type: reminderTx.type || 'expense',
-        category: reminderTx.category || 'Outros',
+      const { pending, paid } = splitPartialPayment(reminderTx, paidCents / 100, {
         accountId: accountId || reminderTx.accountId,
-        payee: reminderTx.payee || reminderTx.description || 'Lançamento',
-        product: reminderTx.product ? `${reminderTx.product} (Pagamento Parcial)` : 'Pagamento Parcial',
-        value: paidValue,
-        status: 'paid',
-        origin: reminderTx.origin || 'manual'
-      };
-
-      executeLocalPartialPayment(updatedPendingTx, paidTx);
+        paymentDate,
+        paymentId: createRecordId('t-pay'),
+      });
+      executeLocalPartialPayment(pending, paid);
+      return true;
     }
   };
 
@@ -628,18 +527,7 @@ export default function App() {
       ...prev.map(t => t.id === updatedPendingTx.id ? updatedPendingTx : t)
     ]);
 
-    setBankAccounts(prevAccounts => {
-      return prevAccounts.map(account => {
-        if (account.id === paidTx.accountId) {
-          const diff = paidTx.type === 'income' ? paidTx.value : -paidTx.value;
-          return {
-            ...account,
-            balance: account.balance + diff
-          };
-        }
-        return account;
-      });
-    });
+    setBankAccounts(prevAccounts => applyTransactionToAccounts(prevAccounts, paidTx));
   };
 
   // Excluir Lançamento
@@ -652,65 +540,39 @@ export default function App() {
 
   const executeLocalDelete = (id, tx) => {
     setTransactions(prev => prev.filter(t => t.id !== id));
-    
-    // Se for transação de cartão de crédito, atualiza o limite do cartão sem tocar na conta corrente
-    if (tx.cardId || tx.paymentMethod === 'credit') {
-      if (tx.cardId) {
-        setCards(prevCards => prevCards.map(c => {
-          if (c.id === tx.cardId) {
-            const currentUsed = parseFloat(c.limitUsed) || 0;
-            const newUsed = Math.max(0, Math.round((currentUsed - (parseFloat(tx.value) || 0)) * 100) / 100);
-            return { ...c, limitUsed: newUsed };
-          }
-          return c;
-        }));
-      }
-      return;
-    }
-
     if (tx.status === 'paid') {
-      setBankAccounts(prevAccounts => {
-        return prevAccounts.map(account => {
-          if (tx.type === 'transfer') {
-            if (account.id === tx.accountId) {
-              return { ...account, balance: Math.round((account.balance + tx.value) * 100) / 100 };
-            }
-            if (account.id === tx.destinationAccountId) {
-              return { ...account, balance: Math.round((account.balance - tx.value) * 100) / 100 };
-            }
-            return account;
-          } else {
-            if (account.id === tx.accountId) {
-              const diff = tx.type === 'income' ? -tx.value : tx.value;
-              return {
-                ...account,
-                balance: Math.round((account.balance + diff) * 100) / 100
-              };
-            }
-            return account;
-          }
-        });
-      });
+      setBankAccounts(prevAccounts => applyTransactionToAccounts(prevAccounts, tx, -1));
     }
   };
 
   // Adicionar Lançamentos em Lote (Importação de Extrato)
-  const handleAddBatchTransactions = (newTxs) => {
-    const formattedTxs = newTxs.map((item, idx) => ({
-      id: item.id || `t-imp-${Date.now()}-${idx}`,
-      date: item.date ? item.date.split('/').reverse().join('-') : '2026-08-05',
-      type: item.type === 'receita' ? 'income' : 'expense',
-      category: item.category && item.category !== 'Entrada' && item.category !== 'Saída' ? item.category : '',
-      accountId: 'acc-1',
-      payee: item.description,
-      product: 'Importação Extrato',
-      value: Math.abs(item.value),
-      status: 'paid',
-      origin: 'extrato'
-    }));
+  const handleAddBatchTransactions = (newTxs, accountId, { includeDuplicates = false } = {}) => {
+    const prepared = prepareImportedTransactions(newTxs, {
+      accountId,
+      accounts: bankAccounts,
+      existingTransactions: transactions,
+    });
+    if (prepared.errors.length > 0) {
+      return { ok: false, errors: prepared.errors };
+    }
 
-    setTransactions(prev => [...formattedTxs, ...prev]);
+    const duplicates = findImportedDuplicates(prepared.transactions, transactions);
+    if (duplicates.length > 0 && !includeDuplicates) {
+      return { ok: false, duplicates };
+    }
+    if (prepared.transactions.length === 0) {
+      return { ok: false, errors: [{ reason: 'empty_import', message: 'Nenhum lançamento válido para importar.' }] };
+    }
+
+    setTransactions(prev => [...prepared.transactions, ...prev]);
+    setBankAccounts(prev => prepared.transactions.reduce(
+      (accounts, transaction) => applyTransactionToAccounts(accounts, transaction),
+      prev
+    ));
+    return { ok: true, imported: prepared.transactions.length };
   };
+
+  const cardsWithDerivedLimits = deriveCardLimits(cards, transactions);
 
   if (!isAuthenticated) {
     return (
@@ -733,11 +595,11 @@ export default function App() {
       />
 
       {/* Área de Conteúdo Principal */}
-      <main className={`flex-1 flex flex-col min-h-screen overflow-y-auto transition-all duration-300 ${
-        isSidebarCollapsed ? 'pl-20' : 'pl-64'
+      <main className={`flex-1 flex flex-col min-h-screen overflow-y-auto overflow-x-hidden transition-all duration-300 ${
+        isSidebarCollapsed ? 'md:pl-20' : 'md:pl-64'
       }`}>
         {/* Header Superior */}
-        <header className="h-20 border-b border-[#192234] px-8 flex items-center justify-between bg-[#06090e]/90 backdrop-blur-md sticky top-0 z-20">
+        <header className="h-20 border-b border-[#192234] px-4 md:px-8 flex items-center justify-between bg-[#06090e]/90 backdrop-blur-md sticky top-0 z-20">
           <div className="flex items-center gap-3">
             <h2 className="font-display font-extrabold text-xl text-white tracking-tight">
               Módulo Financeiro
@@ -770,15 +632,16 @@ export default function App() {
         )}
 
         {/* Visualização de Conteúdo Dinâmico */}
-        <div className="flex-1 p-8 space-y-8">
-          {activeTab === 'financas' && (
-            <>
+        <div className="flex-1 p-4 md:p-8 space-y-8 min-w-0">
+          <Suspense fallback={<div role="status" className="text-sm text-slate-400">Carregando módulo...</div>}>
+            {activeTab === 'financas' && (
+              <>
               {/* ABA 1: DASHLINE (Painel Analítico) */}
               {activeSubTab === 'dashline' && (
                 <Dashline 
                   bankAccounts={bankAccounts}
                   transactions={transactions}
-                  cards={cards}
+                  cards={cardsWithDerivedLimits}
                   recurringItems={recurringItems}
                   categories={categories}
                   onAddTransaction={handleAddTransaction}
@@ -789,7 +652,7 @@ export default function App() {
               {/* ABA 2: CARTÕES (Gestão Integrada de Faturas) */}
               {activeSubTab === 'cartoes' && (
                 <CardsModule 
-                  cards={cards}
+                  cards={cardsWithDerivedLimits}
                   bankAccounts={bankAccounts}
                   transactions={transactions}
                 />
@@ -800,7 +663,7 @@ export default function App() {
                 <PreenchimentoModule
                   transactions={transactions}
                   bankAccounts={bankAccounts}
-                  cards={cards}
+                  cards={cardsWithDerivedLimits}
                   categories={categories}
                   onAddTransaction={handleAddTransaction}
                   onAddCardPurchase={handleAddCardPurchase}
@@ -819,7 +682,7 @@ export default function App() {
                 <SimulacaoModule
                   transactions={transactions}
                   bankAccounts={bankAccounts}
-                  cards={cards}
+                  cards={cardsWithDerivedLimits}
                   recurringItems={recurringItems}
                 />
               )}
@@ -827,7 +690,7 @@ export default function App() {
               {/* ABA 5: CENTRAL DE CONTROLE */}
               {activeSubTab === 'centraldecontrole' && (
                 <ControlCenterModule
-                  cards={cards}
+                  cards={cardsWithDerivedLimits}
                   onAddCard={handleAddCard}
                   onEditCard={handleEditCard}
                   onDeleteCard={handleDeleteCard}
@@ -851,8 +714,9 @@ export default function App() {
                   onTriggerSync={handleManualRetry}
                 />
               )}
-            </>
-          )}
+              </>
+            )}
+          </Suspense>
         </div>
       </main>
     </div>

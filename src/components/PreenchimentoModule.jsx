@@ -8,6 +8,7 @@ import CreditCardForm from './CreditCardForm';
 import CreditCardTransactionTable from './CreditCardTransactionTable';
 import PaymentReminders from './PaymentReminders';
 import ReconciliationModal from './ReconciliationModal';
+import { assignStatementAccount } from './remediationRules';
 
 export default function PreenchimentoModule({ 
   transactions = [], 
@@ -30,21 +31,35 @@ export default function PreenchimentoModule({
   const [importNotification, setImportNotification] = useState(null);
   const [isReconcileOpen, setIsReconcileOpen] = useState(false);
 
-  const handleImportSuccess = (newTransactions, bank) => {
+  const handleImportSuccess = async (newTransactions, bank, bankAccount, options = {}) => {
+    if (!bankAccount?.id) return;
+    let callbackResult;
     if (onAddBatchTransactions) {
-      onAddBatchTransactions(newTransactions);
+      callbackResult = await onAddBatchTransactions(newTransactions, bankAccount.id, options);
     } else if (onAddTransaction) {
-      newTransactions.forEach(item => onAddTransaction(item));
+      assignStatementAccount(newTransactions, bankAccount.id).forEach(item => onAddTransaction(item));
     }
 
-    setImportNotification({
-      count: newTransactions.length,
-      bankName: bank?.name || 'Banco'
-    });
+    const reportedImportedCount = typeof callbackResult?.imported === 'number'
+      ? callbackResult.imported
+      : Array.isArray(callbackResult?.imported)
+        ? callbackResult.imported.length
+        : null;
+    if (callbackResult?.ok !== false || reportedImportedCount > 0) {
+      const importedCount = reportedImportedCount !== null
+        ? reportedImportedCount
+        : newTransactions.length;
+      setImportNotification({
+        count: importedCount,
+        bankName: bank?.name || 'Banco',
+        isPartial: callbackResult?.ok === false
+      });
+    }
 
     setTimeout(() => {
       setImportNotification(null);
     }, 6000);
+    return callbackResult;
   };
 
   return (
@@ -98,7 +113,9 @@ export default function PreenchimentoModule({
               <CheckCircle2 size={20} />
             </div>
             <div>
-              <h4 className="text-sm font-bold text-white">Importação Concluída com Sucesso!</h4>
+              <h4 className="text-sm font-bold text-white">
+                {importNotification.isPartial ? 'Importação parcial concluída' : 'Importação Concluída com Sucesso!'}
+              </h4>
               <p className="text-xs text-[#00ff87]">
                 {importNotification.count} lançamentos do extrato do <strong>{importNotification.bankName}</strong> foram armazenados no sistema.
               </p>
@@ -115,7 +132,7 @@ export default function PreenchimentoModule({
 
       {/* CONTEÚDO DINÂMICO CONFORME A SUB-ABA SELECIONADA */}
       {fillMode === 'importar' ? (
-        <ImportStatementFlow onImportSuccess={handleImportSuccess} />
+        <ImportStatementFlow bankAccounts={bankAccounts} onImportSuccess={handleImportSuccess} />
       ) : (
         <div className="space-y-8 animate-fade-in w-full">
           

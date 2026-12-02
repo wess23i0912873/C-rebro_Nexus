@@ -217,7 +217,6 @@ export default function TransactionTable({
             ) : (
               filteredTransactions.map((t) => {
                 const isTransfer = t.type === 'transfer' || t.type === 'transferencia' || t.category === 'Transferência';
-                const isIncome = (t.type === 'income' || t.type === 'receita') && !isTransfer;
                 const isExpense = (t.type === 'expense' || t.type === 'despesa') && !isTransfer;
                 const originBadge = getOriginBadge(t);
                 const emoji = getDynamicCategoryEmoji(t.category);

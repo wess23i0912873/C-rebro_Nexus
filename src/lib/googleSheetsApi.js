@@ -19,50 +19,67 @@
  * @param {object} payload - Dados enviados no corpo da requisição
  * @returns {Promise<any>}
  */
+const APPS_SCRIPT_REQUEST_TIMEOUT_MS = 30000;
+
 async function postToAppsScript(url, payload) {
   if (!url || typeof url !== 'string' || !url.trim()) {
     throw new Error('A URL da Planilha Google (VITE_SHEETS_URL) não está configurada.');
   }
 
   const cleanUrl = url.trim();
-
-  let response;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), APPS_SCRIPT_REQUEST_TIMEOUT_MS);
   try {
-    response = await fetch(cleanUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
-      },
-      body: JSON.stringify(payload),
-    });
-  } catch (_networkError) {
-    throw new Error('Falha de rede ao conectar com a Planilha Google. Verifique sua conexão.');
-  }
-
-  if (!response.ok) {
-    throw new Error(`O servidor retornou erro HTTP ${response.status} (${response.statusText}).`);
-  }
-
-  let result;
-  try {
-    result = await response.json();
-  } catch (_parseError) {
-    throw new Error('Resposta inválida do Apps Script. Verifique se o Web App foi publicado com acesso para "Qualquer pessoa".');
-  }
-
-  if (!result || result.success !== true) {
-    const errorMsg = result?.error || 'Erro desconhecido retornado pelo Apps Script.';
-    const error = new Error(errorMsg);
-
-    // Identifica se foi erro de sessão/autenticação
-    if (/sessão|token|autoriza|login|acesso negado/i.test(errorMsg)) {
-      error.isAuthError = true;
+    let response;
+    try {
+      response = await fetch(cleanUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/plain;charset=utf-8',
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    } catch (networkError) {
+      if (networkError?.name === 'AbortError' || controller.signal.aborted) {
+        throw new Error('A solicitação à Planilha Google excedeu o tempo limite.');
+      }
+      throw new Error('Falha de rede ao conectar com a Planilha Google. Verifique sua conexão.');
     }
 
-    throw error;
-  }
+    if (!response.ok) {
+      throw new Error(`O servidor retornou erro HTTP ${response.status} (${response.statusText}).`);
+    }
 
-  return result;
+    let result;
+    try {
+      result = await response.json();
+    } catch (parseError) {
+      if (parseError?.name === 'AbortError' || controller.signal.aborted) {
+        throw new Error('A solicitação à Planilha Google excedeu o tempo limite.');
+      }
+      throw new Error('Resposta inválida do Apps Script. Verifique se o Web App foi publicado com acesso para "Qualquer pessoa".');
+    }
+    if (controller.signal.aborted) {
+      throw new Error('A solicitação à Planilha Google excedeu o tempo limite.');
+    }
+
+    if (!result || result.success !== true) {
+      const errorMsg = result?.error || 'Erro desconhecido retornado pelo Apps Script.';
+      const error = new Error(errorMsg);
+
+      // Identifica se foi erro de sessão/autenticação
+      if (/sessão|token|autoriza|login|acesso negado/i.test(errorMsg)) {
+        error.isAuthError = true;
+      }
+
+      throw error;
+    }
+
+    return result;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 /**

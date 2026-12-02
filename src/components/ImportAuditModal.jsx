@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, CheckCircle2, AlertTriangle, Trash2, ArrowUpRight, ArrowDownRight, Calendar, Building2, FileText, Check, UserCheck, ChevronDown, ChevronUp } from 'lucide-react';
+import { X, CheckCircle2, AlertTriangle, Trash2, ArrowUpRight, ArrowDownRight, Calendar, FileText, Check, UserCheck, ChevronDown, ChevronUp } from 'lucide-react';
 import BankIcon from './BankIcon';
 
 function detectOwnerName(description) {
@@ -20,7 +20,8 @@ export default function ImportAuditModal({
   parsedData, 
   isError, 
   onConfirm, 
-  onDiscard 
+  onDiscard,
+  canConfirm = true
 }) {
   // Mapa de decisões para movimentações de titulares: { [transactionId]: 'internal' | 'real' | null }
   const [reviewDecisions, setReviewDecisions] = useState({});
@@ -112,18 +113,19 @@ export default function ImportAuditModal({
     }));
   };
 
-  const handleConfirmAction = () => {
+  const handleConfirmAction = async () => {
+    if (!canConfirm) return;
     if (hasPendingReview) return;
     if (onConfirm) {
-      onConfirm(updatedTransactions);
+      await onConfirm(updatedTransactions);
     }
   };
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in">
-      <div className={`relative w-full ${ownerReviewItems.length > 0 ? 'max-w-6xl' : 'max-w-4xl'} bg-[#0b0f19] border border-[#192234] rounded-3xl shadow-[0_0_50px_rgba(0,0,0,0.9),0_0_30px_rgba(0,255,135,0.1)] overflow-hidden flex flex-col max-h-[92vh] transition-all duration-300`}>
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in overflow-y-auto">
+      <div className={`relative w-full my-auto ${ownerReviewItems.length > 0 ? 'max-w-6xl' : 'max-w-4xl'} bg-[#0b0f19] border border-[#192234] rounded-3xl shadow-[0_0_50px_rgba(0,0,0,0.9),0_0_30px_rgba(0,255,135,0.1)] overflow-hidden flex flex-col max-h-[92vh] transition-all duration-300`}>
         
         {/* Header do Modal */}
         <div className="flex items-center justify-between px-6 py-5 border-b border-[#192234] bg-[#0d1320]/60">
@@ -518,13 +520,13 @@ export default function ImportAuditModal({
 
               <button
                 onClick={handleConfirmAction}
-                disabled={hasPendingReview}
+                disabled={hasPendingReview || !canConfirm}
                 className={`px-6 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 transition-all cursor-pointer ${
-                  hasPendingReview
+                  hasPendingReview || !canConfirm
                     ? 'bg-[#192234] text-[#64748b] border border-[#334155] cursor-not-allowed opacity-60'
                     : 'bg-[#00ff87] text-black shadow-[0_0_25px_rgba(0,255,135,0.4)] hover:shadow-[0_0_35px_rgba(0,255,135,0.6)] hover:bg-[#26ff98]'
                 }`}
-                title={hasPendingReview ? 'Resolva todas as decisões de titulares pendentes para habilitar a confirmação' : 'Confirmar e salvar'}
+                title={!canConfirm ? 'Selecione uma conta bancária cadastrada para habilitar a confirmação' : hasPendingReview ? 'Resolva todas as decisões de titulares pendentes para habilitar a confirmação' : 'Confirmar e salvar'}
               >
                 <Check size={18} strokeWidth={3} />
                 <span>Confirmar e Armazenar no Sistema</span>

@@ -4,6 +4,7 @@ import { EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '../constants/categories';
 import CurrencyInput from './CurrencyInput';
 import BankIcon from './BankIcon';
 import FloatingSelect from './FloatingSelect';
+import { toCivilISODate } from '../lib/dateUtils';
 
 export default function EditTransactionModal({ 
   transaction, 
@@ -14,7 +15,7 @@ export default function EditTransactionModal({
 }) {
   const [formData, setFormData] = useState({
     id: transaction.id,
-    date: transaction.date || new Date().toISOString().split('T')[0],
+    date: transaction.date || toCivilISODate(new Date()),
     type: transaction.type === 'despesa' ? 'expense' : (transaction.type === 'receita' ? 'income' : transaction.type || 'expense'),
     category: transaction.category || '',
     accountId: transaction.accountId || bankAccounts[0]?.id || '',

@@ -1,5 +1,5 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Search, Sparkles, X, ChevronDown, Check, Smile, Keyboard, Plus } from 'lucide-react';
+import React, { useState, useMemo } from 'react';
+import { Sparkles, X, Check, Smile, Keyboard } from 'lucide-react';
 import { EMOJI_CATEGORIES, getSuggestedEmojis } from '../constants/emojiLibrary';
 
 /**

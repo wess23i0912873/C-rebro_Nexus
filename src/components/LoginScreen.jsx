@@ -7,6 +7,7 @@ export default function LoginScreen({ onLoginSuccess, sheetsUrl, googleClientId 
   const [errorMessage, setErrorMessage] = useState('');
   const [gisLoaded, setGisLoaded] = useState(false);
   const buttonContainerRef = useRef(null);
+  const credentialResponseHandlerRef = useRef(null);
 
   const isConfigured = Boolean(sheetsUrl && googleClientId);
 
@@ -46,7 +47,7 @@ export default function LoginScreen({ onLoginSuccess, sheetsUrl, googleClientId 
     try {
       window.google.accounts.id.initialize({
         client_id: googleClientId,
-        callback: handleCredentialResponse,
+        callback: response => credentialResponseHandlerRef.current?.(response),
         auto_select: false,
         cancel_on_tap_outside: true,
       });
@@ -87,6 +88,8 @@ export default function LoginScreen({ onLoginSuccess, sheetsUrl, googleClientId 
       setIsLoading(false);
     }
   };
+
+  credentialResponseHandlerRef.current = handleCredentialResponse;
 
   return (
     <div className="min-h-screen bg-[#080b11] text-[#f3f4f6] flex flex-col items-center justify-center p-4 relative overflow-hidden selection:bg-[#00ff87]/30 selection:text-white">

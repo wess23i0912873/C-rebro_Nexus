@@ -29,10 +29,7 @@ export default function CurrencyInput({
   // Sincroniza se o valor pai mudar externamente
   useEffect(() => {
     if (value === 0 || value === '0' || value === '' || value === null || value === undefined) {
-      // Se displayValue já era vazio, mantém vazio para placeholder
-      if (!displayValue || displayValue === '0,00') {
-        setDisplayValue('');
-      }
+      if (displayValue !== '') setDisplayValue('');
     } else {
       const currentFloat = parseToFloat(displayValue);
       const incomingFloat = parseToFloat(value);
@@ -40,7 +37,7 @@ export default function CurrencyInput({
         setDisplayValue(formatFloatToBRL(incomingFloat, false));
       }
     }
-  }, [value]);
+  }, [value, displayValue]);
 
   const handleChange = (e) => {
     const rawVal = e.target.value;

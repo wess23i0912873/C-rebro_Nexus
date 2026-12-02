@@ -2,6 +2,7 @@
  * Motor de Cartões de Crédito & Parcelamento Automático
  * Cérebro Nexus
  */
+import { parseCivilDate, toCivilISODate } from './dateUtils';
 
 /**
  * Gera a lista de parcelas projetadas para uma compra no cartão de crédito
@@ -16,8 +17,7 @@ export function generateCreditCardInstallments(purchaseData, card) {
     product,
     category = 'Outros',
     totalValue = 0,
-    installmentsCount = 1,
-    cardId
+    installmentsCount = 1
   } = purchaseData;
 
   const total = parseFloat(totalValue) || 0;
@@ -30,9 +30,11 @@ export function generateCreditCardInstallments(purchaseData, card) {
   const remainder = Math.round((total - baseInstallmentVal * numInstallments) * 100) / 100;
 
   // Analisa a data da compra
-  const [pYear, pMonth, pDay] = (purchaseDateStr || new Date().toISOString().split('T')[0])
-    .split('-')
-    .map(Number);
+  const purchaseDate = purchaseDateStr
+    ? toCivilISODate(purchaseDateStr)
+    : toCivilISODate(new Date());
+  if (!purchaseDate || !parseCivilDate(purchaseDate)) return [];
+  const [pYear, pMonth, pDay] = purchaseDate.split('-').map(Number);
 
   const closingDay = parseInt(card.closingDay, 10) || 1;
   const dueDay = parseInt(card.dueDay, 10) || 10;
@@ -95,7 +97,7 @@ export function generateCreditCardInstallments(purchaseData, card) {
       purchaseId,
       cardId: card.id,
       date: dueDateStr, // Data em que a fatura vence
-      purchaseDate: purchaseDateStr, // Data em que a compra foi feita
+      purchaseDate, // Data em que a compra foi feita
       paymentMethod: 'credit',
       type: 'expense',
       category: category || 'Outros',
@@ -126,7 +128,7 @@ export function calculateCardTotals(card, transactions = []) {
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth(); // 0-indexed
 
-  const cardTxs = transactions.filter(t => t.cardId === card.id && t.paymentMethod === 'credit');
+  const cardTxs = transactions.filter(t => t.cardId === card.id);
 
   let currentBill = 0;
   let nextBill = 0;
@@ -163,4 +165,11 @@ export function calculateCardTotals(card, transactions = []) {
     totalPending: limitUsed,
     limitUsed
   };
+}
+
+export function deriveCardLimits(cards = [], transactions = []) {
+  return cards.map(card => ({
+    ...card,
+    ...calculateCardTotals(card, transactions),
+  }));
 }

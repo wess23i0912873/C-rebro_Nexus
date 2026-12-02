@@ -11,17 +11,20 @@ export function parseBRLAmount(valStr) {
     if (isNaN(valStr) || Math.abs(valStr) > 100000000) return null;
     return valStr;
   }
-  if (!valStr) return null;
+  if (valStr === null || valStr === undefined || valStr === '') return null;
 
   let clean = valStr.toString().replace(/^\uFEFF/, '').trim();
   if (!clean) return null;
 
   if (/[a-zA-Z]/.test(clean.replace(/R\$/gi, ''))) return null;
 
+  const isParenthesized = clean.startsWith('(') && clean.endsWith(')');
+  if (clean.startsWith('(') !== clean.endsWith(')')) return null;
+  if (isParenthesized) clean = clean.slice(1, -1);
   clean = clean.replace(/R\$\s?/gi, '').replace(/\s/g, '');
 
   if (clean.includes(',') && clean.includes('.')) {
-    if (clean.indexOf('.') < clean.indexOf(',')) {
+    if (clean.lastIndexOf('.') < clean.lastIndexOf(',')) {
       clean = clean.replace(/\./g, '').replace(',', '.');
     } else {
       clean = clean.replace(/,/g, '');
@@ -30,8 +33,10 @@ export function parseBRLAmount(valStr) {
     clean = clean.replace(',', '.');
   }
 
-  const num = parseFloat(clean);
-  if (isNaN(num)) return null;
+  if (!/^[+-]?\d+(?:\.\d+)?$/.test(clean)) return null;
+
+  const num = Number(clean) * (isParenthesized ? -1 : 1);
+  if (!Number.isFinite(num)) return null;
 
   if (Math.abs(num) > 100000000) return null;
 
@@ -53,9 +58,15 @@ export function parseDate(dateStr) {
     let year = parseInt(matchBR[3], 10);
     if (year < 100) year += 2000;
 
-    if (day >= 1 && day <= 31 && month >= 1 && month <= 12 && year >= 2000 && year <= 2100) {
-      const formatted = `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
+    if (year >= 2000 && year <= 2100) {
       const dateObj = new Date(year, month - 1, day);
+      if (
+        dateObj.getFullYear() !== year ||
+        dateObj.getMonth() !== month - 1 ||
+        dateObj.getDate() !== day
+      ) return null;
+
+      const formatted = `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
       return { formatted, dateObj };
     }
   }
@@ -66,9 +77,15 @@ export function parseDate(dateStr) {
     const month = parseInt(matchISO[2], 10);
     const day = parseInt(matchISO[3], 10);
 
-    if (day >= 1 && day <= 31 && month >= 1 && month <= 12 && year >= 2000 && year <= 2100) {
-      const formatted = `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
+    if (year >= 2000 && year <= 2100) {
       const dateObj = new Date(year, month - 1, day);
+      if (
+        dateObj.getFullYear() !== year ||
+        dateObj.getMonth() !== month - 1 ||
+        dateObj.getDate() !== day
+      ) return null;
+
+      const formatted = `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
       return { formatted, dateObj };
     }
   }
@@ -79,9 +96,15 @@ export function parseDate(dateStr) {
     const month = parseInt(matchOFX[2], 10);
     const day = parseInt(matchOFX[3], 10);
 
-    if (day >= 1 && day <= 31 && month >= 1 && month <= 12 && year >= 2000 && year <= 2100) {
-      const formatted = `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
+    if (year >= 2000 && year <= 2100) {
       const dateObj = new Date(year, month - 1, day);
+      if (
+        dateObj.getFullYear() !== year ||
+        dateObj.getMonth() !== month - 1 ||
+        dateObj.getDate() !== day
+      ) return null;
+
+      const formatted = `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
       return { formatted, dateObj };
     }
   }
@@ -440,6 +463,28 @@ export function parseCSVContent(content, fileName) {
   return buildParsedResult(transactions, fileName);
 }
 
+export function decodeStatementBytes(input) {
+  const bytes = input instanceof Uint8Array
+    ? input
+    : new Uint8Array(input);
+
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(bytes.subarray(2)).replace(/^\uFEFF/, '');
+  }
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder('utf-16be').decode(bytes.subarray(2)).replace(/^\uFEFF/, '');
+  }
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return new TextDecoder('utf-8').decode(bytes.subarray(3)).replace(/^\uFEFF/, '');
+  }
+
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('windows-1252').decode(bytes);
+  }
+}
+
 function splitCSVLine(line, delimiter) {
   const result = [];
   let current = '';
@@ -606,7 +651,7 @@ export function processStatementFile(file) {
 
     reader.onload = (e) => {
       try {
-        const content = e.target.result;
+        const content = decodeStatementBytes(e.target.result);
         const fileExt = file.name.split('.').pop().toLowerCase();
 
         let parsed = null;
@@ -636,6 +681,6 @@ export function processStatementFile(file) {
       reject(new Error('Erro ao ler o arquivo no computador'));
     };
 
-    reader.readAsText(file, 'ISO-8859-1');
+    reader.readAsArrayBuffer(file);
   });
 }

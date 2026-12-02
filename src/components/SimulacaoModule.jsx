@@ -26,9 +26,10 @@ import CardVisual from './CardVisual';
 import BankIcon from './BankIcon';
 import CurrencyInput from './CurrencyInput';
 import { findBankPreset } from '../constants/assetOptions';
+import { getDateForMonthOffset, getUpcomingDateForDay } from '../lib/dateUtils';
+import { canSimulatePurchase } from './remediationRules';
 
 // ─── Defaults ──────────────────────────────────────────────────────────────
-const DEFAULT_CARDS = [];
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 const fmt = (val) =>
@@ -42,10 +43,7 @@ function getMonthLabel(offsetMonths) {
   return d.toLocaleDateString('pt-BR', { month: 'short', year: '2-digit' }).replace('.', '');
 }
 
-function getTerminationDate(monthsLeft, dueDay = 15) {
-  const d = new Date();
-  d.setMonth(d.getMonth() + monthsLeft);
-  d.setDate(dueDay);
+function getTerminationDateDetails(d) {
   const day = String(d.getDate()).padStart(2, '0');
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const year = d.getFullYear();
@@ -57,6 +55,10 @@ function getTerminationDate(monthsLeft, dueDay = 15) {
     year,
     rawDate: d
   };
+}
+
+function getTerminationDate(monthsLeft, dueDay = 15) {
+  return getTerminationDateDetails(getDateForMonthOffset(monthsLeft, dueDay));
 }
 
 // ─── Alerta de Comprometimento ────────────────────────────────────────────────
@@ -277,7 +279,8 @@ export default function SimulacaoModule({ transactions = [], bankAccounts = [], 
     return Math.round(sum * 100) / 100;
   }, [bankAccounts]);
 
-  const currentCommitPct = totalIncome > 0 ? (fixedExpenses / totalIncome) * 100 : 0;
+  const hasIncome = totalIncome > 0;
+  const currentCommitPct = hasIncome ? (fixedExpenses / totalIncome) * 100 : null;
 
   // Parcelas existentes reais derivadas de transações ou faturas de cartões
   const existingInstallments = useMemo(() => {
@@ -348,11 +351,16 @@ export default function SimulacaoModule({ transactions = [], bankAccounts = [], 
     });
 
     // 1. Melhor Marco de Data
-    let defaultTerm = getTerminationDate(0, 10);
+    const defaultTerm = getTerminationDateDetails(getUpcomingDateForDay(10));
+    const defaultMonthsToWait = Math.max(
+      0,
+      (defaultTerm.rawDate.getFullYear() - new Date().getFullYear()) * 12 +
+        defaultTerm.rawDate.getMonth() - new Date().getMonth()
+    );
     const bestDateMilestone = (milestones && milestones.length > 0)
       ? (milestones.find(m => m.futureCommitPct < 60) || milestones[milestones.length - 1] || milestones[0])
       : {
-          monthsToWait: 0,
+          monthsToWait: defaultMonthsToWait,
           targetDate: defaultTerm.formattedDate,
           targetMonthYear: defaultTerm.monthYear,
           freedMonthlyAmount: 0,
@@ -429,7 +437,7 @@ export default function SimulacaoModule({ transactions = [], bankAccounts = [], 
     };
   }, [numericValor, parcelas, monthlyInstallment, fixedExpenses, totalIncome, newCommitPct, existingInstallments]);
 
-  const canSimulate = numericValor > 0 && parcelas > 0;
+  const canSimulate = canSimulatePurchase(numericValor, parcelas, totalIncome);
 
   const handleSimulate = () => {
     if (canSimulate) setSimulado(true);
@@ -504,11 +512,16 @@ export default function SimulacaoModule({ transactions = [], bankAccounts = [], 
               </div>
               <div className="p-3 rounded-2xl bg-[#0d1320] border border-[#192234] text-center">
                 <p className="text-[10px] text-[#64748b] uppercase tracking-wider font-semibold mb-1">Comprometimento</p>
-                <p className={`text-lg font-black font-mono ${currentCommitPct >= 80 ? 'text-red-400' : currentCommitPct >= 70 ? 'text-orange-400' : currentCommitPct >= 60 ? 'text-yellow-400' : 'text-[#00ff87]'}`}>
-                  {currentCommitPct.toFixed(1)}%
+                <p className={`text-lg font-black font-mono ${currentCommitPct === null ? 'text-[#94a3b8]' : currentCommitPct >= 80 ? 'text-red-400' : currentCommitPct >= 70 ? 'text-orange-400' : currentCommitPct >= 60 ? 'text-yellow-400' : 'text-[#00ff87]'}`}>
+                  {currentCommitPct === null ? '—' : `${currentCommitPct.toFixed(1)}%`}
                 </p>
               </div>
             </div>
+            {!hasIncome && (
+              <p role="status" className="text-xs text-amber-300">
+                Cadastre uma renda mensal para calcular o comprometimento e gerar recomendações.
+              </p>
+            )}
 
             {/* Parcelas em andamento com badges de destaque */}
             <div className="pt-1">
@@ -701,7 +714,7 @@ export default function SimulacaoModule({ transactions = [], bankAccounts = [], 
         {/* ── Painel de Resultados & Insights (3/5) ── */}
         <div className="xl:col-span-3 space-y-5">
 
-          {!simulado ? (
+          {!simulado || !hasIncome ? (
             /* ── Estado Vazio Inicial ── */
             <div className="h-full min-h-[440px] flex flex-col items-center justify-center p-10 rounded-3xl bg-[#0b0f19] border border-dashed border-[#192234] text-center space-y-4 shadow-[0_0_30px_rgba(0,0,0,0.5)]">
               <div className="w-16 h-16 rounded-2xl bg-purple-500/10 border border-purple-500/20 text-purple-400/60 flex items-center justify-center mx-auto shadow-[0_0_20px_rgba(168,85,247,0.1)]">

@@ -6,7 +6,6 @@ import {
   Mic, 
   Settings, 
   ChevronRight, 
-  ChevronLeft,
   Sparkles,
   PanelLeftClose,
   PanelLeftOpen
@@ -45,10 +44,12 @@ export default function Sidebar({ activeTab, setActiveTab, isCollapsed, setIsCol
   ];
 
   return (
-    <aside className={`fixed top-0 bottom-0 left-0 glass-panel border-r border-[#192234] flex flex-col justify-between z-30 transition-all duration-300 ${
-      isCollapsed ? 'w-20' : 'w-64'
-    }`}>
-      <div className="flex flex-col flex-1 pt-6 overflow-y-auto overflow-x-hidden">
+    <>
+      <style>{`@media (max-width: 639px) { #root main { padding-left: 0 !important; padding-bottom: 5rem !important; } }`}</style>
+      <aside className={`hidden sm:flex fixed top-0 bottom-0 left-0 glass-panel border-r border-[#192234] flex-col justify-between z-30 transition-all duration-300 ${
+        isCollapsed ? 'w-20' : 'w-64'
+      }`}>
+        <div className="flex flex-col flex-1 pt-6 overflow-y-auto overflow-x-hidden">
         {/* Header / Logo + Toggle Button */}
         <div className={`px-4 pb-6 border-b border-[#192234] flex items-center justify-between ${
           isCollapsed ? 'flex-col gap-4 px-2' : ''
@@ -133,28 +134,54 @@ export default function Sidebar({ activeTab, setActiveTab, isCollapsed, setIsCol
             );
           })}
         </div>
-      </div>
-
-      {/* Footer Profile Info */}
-      <div className={`p-4 border-t border-[#192234] bg-[#070b12]/90 flex items-center ${
-        isCollapsed ? 'justify-center p-3' : 'gap-3'
-      }`}>
-        <div className="h-9 w-9 rounded-full bg-gradient-to-tr from-[#00ff87] to-[#10b981] flex items-center justify-center font-extrabold text-black text-xs shadow-md shadow-[rgba(0,255,135,0.2)] shrink-0">
-          WN
         </div>
-        {!isCollapsed && (
-          <>
-            <div className="flex-1 min-w-0">
-              <p className="text-xs font-semibold text-white truncate">Wesley & Noiva</p>
-              <p className="text-[10px] text-[#00ff87] font-mono truncate">Plano Casados 2026</p>
-            </div>
-            <button className="p-1.5 rounded-lg text-[#64748b] hover:text-[#00ff87] hover:bg-[#0d1320] transition-colors">
-              <Settings size={16} />
+
+        {/* Footer Profile Info */}
+        <div className={`p-4 border-t border-[#192234] bg-[#070b12]/90 flex items-center ${
+          isCollapsed ? 'justify-center p-3' : 'gap-3'
+        }`}>
+          <div className="h-9 w-9 rounded-full bg-gradient-to-tr from-[#00ff87] to-[#10b981] flex items-center justify-center font-extrabold text-black text-xs shadow-md shadow-[rgba(0,255,135,0.2)] shrink-0">
+            WN
+          </div>
+          {!isCollapsed && (
+            <>
+              <div className="flex-1 min-w-0">
+                <p className="text-xs font-semibold text-white truncate">Wesley & Noiva</p>
+                <p className="text-[10px] text-[#00ff87] font-mono truncate">Plano Casados 2026</p>
+              </div>
+              <button className="p-1.5 rounded-lg text-[#64748b] hover:text-[#00ff87] hover:bg-[#0d1320] transition-colors">
+                <Settings size={16} />
+              </button>
+            </>
+          )}
+        </div>
+      </aside>
+
+      <nav
+        aria-label="Navegação principal"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-[#192234] bg-[#070b12]/95 px-2 pb-[env(safe-area-inset-bottom)] sm:hidden"
+      >
+        {menuItems.map(item => {
+          const Icon = item.icon;
+          const isActive = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => item.available && setActiveTab(item.id)}
+              disabled={!item.available}
+              aria-current={isActive ? 'page' : undefined}
+              className={`flex min-w-0 flex-col items-center justify-center gap-1 py-2 text-[10px] font-semibold ${
+                isActive ? 'text-[#00ff87]' : item.available ? 'text-[#94a3b8]' : 'text-[#475569]'
+              }`}
+            >
+              <Icon size={18} />
+              <span className="truncate">{item.label}</span>
             </button>
-          </>
-        )}
-      </div>
-    </aside>
+          );
+        })}
+      </nav>
+    </>
   );
 }
 

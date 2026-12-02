@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { X, CheckCircle2, AlertCircle, Calendar, DollarSign, Landmark } from 'lucide-react';
 import CurrencyInput from './CurrencyInput';
+import { validatePaymentAmount } from './remediationRules';
+import { toCivilISODate } from '../lib/dateUtils';
 
 export default function ConfirmPaymentModal({ transaction, bankAccounts = [], onConfirm, onClose }) {
-  const today = new Date().toISOString().split('T')[0];
+  const today = toCivilISODate(new Date());
 
   const [paymentDate, setPaymentDate] = useState(today);
   const [paidValue, setPaidValue] = useState(transaction.value !== undefined ? transaction.value : '');
@@ -11,10 +13,12 @@ export default function ConfirmPaymentModal({ transaction, bankAccounts = [], on
   const [errorMsg, setErrorMsg] = useState('');
 
   const numericPaidValue = parseFloat(paidValue) || 0;
-  const originalValue = transaction.value || 0;
+  const originalValue = Number(transaction.value) || 0;
   const remainingValue = originalValue - numericPaidValue;
+  const amountValidation = validatePaymentAmount(paidValue, originalValue);
+  const amountError = paidValue !== '' && !amountValidation.valid ? amountValidation.message : '';
 
-  const isTotal = numericPaidValue >= originalValue;
+  const isTotal = numericPaidValue === originalValue && originalValue > 0;
   const isPartial = numericPaidValue > 0 && numericPaidValue < originalValue;
 
   const formatCurrency = (val) => {
@@ -32,8 +36,8 @@ export default function ConfirmPaymentModal({ transaction, bankAccounts = [], on
       return;
     }
 
-    if (isNaN(numericPaidValue) || numericPaidValue <= 0) {
-      setErrorMsg('Por favor, informe um Valor Pago válido e maior que zero.');
+    if (!amountValidation.valid) {
+      setErrorMsg(amountValidation.message);
       return;
     }
 
@@ -45,8 +49,8 @@ export default function ConfirmPaymentModal({ transaction, bankAccounts = [], on
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in">
-      <div className="relative w-full max-w-md bg-[#0b0f19] border border-[#192234] rounded-3xl p-6 shadow-[0_0_50px_rgba(0,0,0,0.9),0_0_30px_rgba(0,255,135,0.2)] text-left space-y-5">
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in overflow-y-auto">
+      <div className="relative w-full max-w-md my-auto max-h-[90vh] overflow-y-auto bg-[#0b0f19] border border-[#192234] rounded-3xl p-6 shadow-[0_0_50px_rgba(0,0,0,0.9),0_0_30px_rgba(0,255,135,0.2)] text-left space-y-5">
         
         {/* Cabeçalho do Modal */}
         <div className="flex items-center justify-between pb-3 border-b border-[#192234]">
@@ -146,6 +150,11 @@ export default function ConfirmPaymentModal({ transaction, bankAccounts = [], on
               placeholder="0,00"
               className="w-full h-10 bg-[#121927] border border-[#192234] rounded-xl text-xs font-bold font-mono text-white placeholder-[#475569] focus:outline-none focus:border-[#00ff87] transition-all"
             />
+            {amountError && (
+              <p role="alert" aria-live="polite" className="mt-1 text-[11px] text-red-300">
+                {amountError}
+              </p>
+            )}
           </div>
 
           {/* 3. CONTA DE DÉBITO */}

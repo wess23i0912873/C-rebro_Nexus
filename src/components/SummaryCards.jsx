@@ -1,9 +1,13 @@
 import React from 'react';
 import { TrendingUp, TrendingDown, Landmark, Percent } from 'lucide-react';
+import { getCivilMonthKey } from '../lib/dateUtils';
+import { getFinancialPeriodTotals } from './remediationRules';
 
 export default function SummaryCards({ transactions = [], bankAccounts = [] }) {
   // Obter o nome do mês atual formatado dinamicamente (ex: "Agosto")
-  const rawMonth = new Date().toLocaleDateString('pt-BR', { month: 'long' });
+  const currentDate = new Date();
+  const currentMonthKey = getCivilMonthKey(currentDate);
+  const rawMonth = currentDate.toLocaleDateString('pt-BR', { month: 'long' });
   const formattedMonth = rawMonth.charAt(0).toUpperCase() + rawMonth.slice(1);
 
   // Calcular saldos somando as contas
@@ -11,19 +15,9 @@ export default function SummaryCards({ transactions = [], bankAccounts = [] }) {
     (bankAccounts || []).reduce((acc, account) => acc + (parseFloat(account.balance) || 0), 0) * 100
   ) / 100;
   
-  // Calcular entradas (receitas - exclui transferências)
-  const totalIncome = Math.round(
-    (transactions || [])
-      .filter(t => (t.type === 'income' || t.type === 'receita') && t.type !== 'transfer' && t.type !== 'transferencia' && t.category !== 'Transferência')
-      .reduce((acc, t) => acc + (parseFloat(t.value) || 0), 0) * 100
-  ) / 100;
-
-  // Calcular saídas (despesas - exclui transferências)
-  const totalExpense = Math.round(
-    (transactions || [])
-      .filter(t => (t.type === 'expense' || t.type === 'despesa') && t.type !== 'transfer' && t.type !== 'transferencia' && t.category !== 'Transferência')
-      .reduce((acc, t) => acc + (parseFloat(t.value) || 0), 0) * 100
-  ) / 100;
+  const periodTotals = getFinancialPeriodTotals(transactions, {}, currentMonthKey);
+  const totalIncome = periodTotals.income;
+  const totalExpense = periodTotals.expense;
 
   // Taxa de Economia protegida contra divisão por zero
   const savingsRate = totalIncome > 0 
@@ -38,7 +32,7 @@ export default function SummaryCards({ transactions = [], bankAccounts = [] }) {
       color: 'from-[#00ff87]/10 to-emerald-950/20',
       borderColor: 'border-[#00ff87]/20',
       iconColor: 'text-[#00ff87]',
-      description: `Soma de todas as contas - Mês de ${formattedMonth}`,
+      description: 'Saldo atual somado das contas',
       isCurrency: true
     },
     {
@@ -48,7 +42,8 @@ export default function SummaryCards({ transactions = [], bankAccounts = [] }) {
       color: 'from-emerald-500/10 to-emerald-950/20',
       borderColor: 'border-emerald-500/20',
       iconColor: 'text-emerald-400',
-      description: `Faturamento total - Mês de ${formattedMonth}`,
+      description: `Entradas pagas - Mês de ${formattedMonth}`,
+      pendingValue: periodTotals.pendingIncome,
       isCurrency: true
     },
     {
@@ -58,7 +53,8 @@ export default function SummaryCards({ transactions = [], bankAccounts = [] }) {
       color: 'from-rose-500/10 to-rose-950/20',
       borderColor: 'border-rose-500/20',
       iconColor: 'text-rose-400',
-      description: `Despesas registradas - Mês de ${formattedMonth}`,
+      description: `Saídas pagas - Mês de ${formattedMonth}`,
+      pendingValue: periodTotals.pendingExpense,
       isCurrency: true
     },
     {
@@ -104,6 +100,11 @@ export default function SummaryCards({ transactions = [], bankAccounts = [] }) {
               <span className="w-1.5 h-1.5 rounded-full bg-[#00ff87]" />
               {card.description}
             </p>
+            {card.pendingValue > 0 && (
+              <p className="text-[11px] text-amber-300 mt-1">
+                Pendente no período: {formatCurrency(card.pendingValue)}
+              </p>
+            )}
           </div>
         );
       })}

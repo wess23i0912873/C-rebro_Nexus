@@ -16,6 +16,7 @@ function createAppsScriptContext(tokenInfoFor = () => ({ status: 401, body: {} }
     SESSION_SECRET
   };
   const fetchCalls = [];
+  const logs = [];
   const sheets = {};
   const spreadsheet = {
     getSheetByName(name) {
@@ -39,6 +40,9 @@ function createAppsScriptContext(tokenInfoFor = () => ({ status: 401, body: {} }
     }
   };
   const context = {
+    Logger: {
+      log: message => { logs.push(String(message)); }
+    },
     PropertiesService: {
       getScriptProperties: () => ({
         getProperty: key => properties[key] || '',
@@ -90,10 +94,10 @@ function createAppsScriptContext(tokenInfoFor = () => ({ status: 401, body: {} }
   };
   vm.createContext(context);
   vm.runInContext(
-    `${source}\nglobalThis.qaApi = { doGet, doPost, handleLogin_, verifySessionToken_, createSessionToken_, mergeRecords_ };`,
+    `${source}\nglobalThis.qaApi = { doGet, doPost, handleLogin_, showLastAuthDiagnostic, testTokenInfoConnectivity, verifySessionToken_, createSessionToken_, mergeRecords_ };`,
     context
   );
-  return { api: context.qaApi, properties, fetchCalls };
+  return { api: context.qaApi, properties, fetchCalls, logs };
 }
 
 function makeJwt(payload, algorithm = 'RS256', signature = 'fake-signature') {
@@ -193,6 +197,71 @@ describe('backend authentication regression probes', () => {
       'https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(token)
     );
     expect(fetchCalls[0].options.muteHttpExceptions).toBe(true);
+  });
+
+  it('trims the configured client ID before comparing the token audience', () => {
+    const { api, properties } = createAppsScriptContext(() => ({
+      status: 200,
+      body: validTokenInfo()
+    }));
+    properties.GOOGLE_CLIENT_ID = ' qa-client-id ';
+
+    expect(post(api, { action: 'login', idToken: 'opaque-fake-id-token' }).success).toBe(true);
+  });
+
+  it('logs a safe rejection category while keeping the response generic', () => {
+    const fakeToken = 'qa-fake-token-must-not-be-logged';
+    const { api, logs, properties } = createAppsScriptContext(() => ({ status: 401, body: {} }));
+
+    expect(post(api, { action: 'login', idToken: fakeToken })).toEqual({
+      success: false,
+      error: AUTH_ERROR_MESSAGE
+    });
+    expect(logs).toEqual(['AUTH_LOGIN_REJECTED: tokeninfo_http_401']);
+    expect(properties.NEXUS_LAST_AUTH_LOGIN_FAILURE).toBe('tokeninfo_http_401');
+    expect(api.showLastAuthDiagnostic()).toBe('tokeninfo_http_401');
+    expect(logs[1]).toBe('LAST_AUTH_LOGIN_FAILURE: tokeninfo_http_401');
+    expect(logs.join(' ')).not.toContain(fakeToken);
+    expect(logs.join(' ')).not.toContain('finance-test@example.invalid');
+  });
+
+  it('classifies tokeninfo transport failures without logging the token or exception', () => {
+    const fakeToken = 'qa-fake-token-must-not-be-logged';
+    const { api, logs, properties } = createAppsScriptContext(token => {
+      throw new Error('No permission to use UrlFetchApp. Token: ' + token);
+    });
+
+    expect(post(api, { action: 'login', idToken: fakeToken })).toEqual({
+      success: false,
+      error: AUTH_ERROR_MESSAGE
+    });
+    expect(properties.NEXUS_LAST_AUTH_LOGIN_FAILURE).toBe('tokeninfo_permission_denied');
+    expect(logs).toEqual(['AUTH_LOGIN_REJECTED: tokeninfo_permission_denied']);
+    expect(logs.join(' ')).not.toContain(fakeToken);
+    expect(logs.join(' ')).not.toContain('No permission');
+  });
+
+  it('provides a fake-token connectivity check for the Apps Script editor', () => {
+    const { api, fetchCalls, logs } = createAppsScriptContext(() => ({
+      status: 400,
+      body: {}
+    }));
+
+    expect(api.testTokenInfoConnectivity()).toBe('http_400');
+    expect(fetchCalls[0].url).toBe(
+      'https://oauth2.googleapis.com/tokeninfo?id_token=invalid-diagnostic-token'
+    );
+    expect(logs).toEqual(['TOKENINFO_CONNECTIVITY: http_400']);
+  });
+
+  it('lets the editor surface permission errors from the fake-token connectivity check', () => {
+    const { api } = createAppsScriptContext(() => {
+      throw new Error('You do not have permission to call UrlFetchApp.fetch.');
+    });
+
+    expect(() => api.testTokenInfoConnectivity()).toThrow(
+      'You do not have permission to call UrlFetchApp.fetch.'
+    );
   });
 
   it.each([

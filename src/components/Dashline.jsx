@@ -1,34 +1,25 @@
-import React, { useState, useMemo } from 'react';
-import { 
-  ResponsiveContainer, 
-  BarChart, 
-  Bar, 
-  XAxis, 
-  YAxis, 
-  Tooltip, 
-  PieChart, 
-  Pie, 
-  Cell 
-} from 'recharts';
+import React, { useState, useMemo, lazy, Suspense } from 'react';
 import { 
   ArrowUpRight, 
   ArrowDownRight, 
   TrendingUp, 
   CreditCard, 
   Wallet,
-  CheckCircle2,
   Inbox,
   Scale
 } from 'lucide-react';
 import VisualDateRangePicker from './VisualDateRangePicker';
 import CardVisual from './CardVisual';
 import ReconciliationModal from './ReconciliationModal';
+import { getCivilMonthKey, isCivilDateInRange, parseCivilDate } from '../lib/dateUtils';
+import { getFinancialPeriodTotals, getMonthlyFinancialData, isPaidTransaction } from './remediationRules';
+
+const DashlineCharts = lazy(() => import('./DashlineCharts.jsx'));
 
 export default function Dashline({ 
   bankAccounts = [], 
   transactions = [], 
   cards = [], 
-  recurringItems = [], 
   categories = [],
   onAddTransaction,
   onEditAccount
@@ -45,7 +36,6 @@ export default function Dashline({
   const [rankingRendasRange, setRankingRendasRange] = useState({ start: null, end: null });
 
   // Verificação de Filtro Ativo em Cada Card
-  const isSaldoFiltered = Boolean(saldoRange.start && saldoRange.end);
   const isEntradasFiltered = Boolean(entradasRange.start && entradasRange.end);
   const isSaidasFiltered = Boolean(saidasRange.start && saidasRange.end);
 
@@ -55,41 +45,27 @@ export default function Dashline({
   // Helper para filtrar transações por intervalo de datas
   const filterByRange = (txList, range) => {
     if (!range.start || !range.end) return txList;
-    const start = new Date(range.start).setHours(0, 0, 0, 0);
-    const end = new Date(range.end).setHours(23, 59, 59, 999);
-    return txList.filter(t => {
-      if (!t.date) return false;
-      const tDate = new Date(t.date).getTime();
-      return tDate >= start && tDate <= end;
-    });
+    return txList.filter(transaction =>
+      isCivilDateInRange(transaction.date, range.start, range.end)
+    );
   };
 
   // Cálculos dinâmicos reais
   const calcTotalBalance = bankAccounts.reduce((acc, curr) => acc + (parseFloat(curr.balance) || 0), 0);
   const totalBalance = Math.round(calcTotalBalance * 100) / 100;
   
-  const filteredIncomeTxs = filterByRange(
-    transactions.filter(t => (t.type === 'income' || t.type === 'receita') && t.type !== 'transfer' && t.type !== 'transferencia' && t.category !== 'Transferência'),
-    entradasRange
-  );
-  const totalEntradas = Math.round(
-    filteredIncomeTxs.reduce((sum, t) => sum + (parseFloat(t.value) || 0), 0) * 100
-  ) / 100;
-
-  const filteredExpenseTxs = filterByRange(
-    transactions.filter(t => (t.type === 'expense' || t.type === 'despesa') && t.type !== 'transfer' && t.type !== 'transferencia' && t.category !== 'Transferência'),
-    saidasRange
-  );
-  const totalSaidas = Math.round(
-    filteredExpenseTxs.reduce((sum, t) => sum + (parseFloat(t.value) || 0), 0) * 100
-  ) / 100;
+  const currentMonthKey = getCivilMonthKey(new Date());
+  const incomePeriodTotals = getFinancialPeriodTotals(transactions, entradasRange, currentMonthKey);
+  const expensePeriodTotals = getFinancialPeriodTotals(transactions, saidasRange, currentMonthKey);
+  const totalEntradas = incomePeriodTotals.income;
+  const totalSaidas = expensePeriodTotals.expense;
 
   // Rankings baseados em transações reais + categorias cadastradas
   const dynamicExpenseRanking = useMemo(() => {
     const isNotTransfer = (t) => t.type !== 'transfer' && t.type !== 'transferencia' && t.category !== 'Transferência';
     const sourceTxs = isGastosRankingFiltered 
-      ? filterByRange(transactions.filter(t => (t.type === 'expense' || t.type === 'despesa') && isNotTransfer(t) && parseFloat(t.value) > 0), rankingGastosRange)
-      : transactions.filter(t => (t.type === 'expense' || t.type === 'despesa') && isNotTransfer(t) && parseFloat(t.value) > 0);
+      ? filterByRange(transactions.filter(t => (t.type === 'expense' || t.type === 'despesa') && isNotTransfer(t) && isPaidTransaction(t) && parseFloat(t.value) > 0), rankingGastosRange)
+      : transactions.filter(t => (t.type === 'expense' || t.type === 'despesa') && isNotTransfer(t) && isPaidTransaction(t) && parseFloat(t.value) > 0);
 
     if (sourceTxs.length === 0) return [];
     
@@ -122,8 +98,8 @@ export default function Dashline({
   const dynamicIncomeRanking = useMemo(() => {
     const isNotTransfer = (t) => t.type !== 'transfer' && t.type !== 'transferencia' && t.category !== 'Transferência';
     const sourceTxs = isRendasRankingFiltered 
-      ? filterByRange(transactions.filter(t => (t.type === 'income' || t.type === 'receita') && isNotTransfer(t) && parseFloat(t.value) > 0), rankingRendasRange)
-      : transactions.filter(t => (t.type === 'income' || t.type === 'receita') && isNotTransfer(t) && parseFloat(t.value) > 0);
+      ? filterByRange(transactions.filter(t => (t.type === 'income' || t.type === 'receita') && isNotTransfer(t) && isPaidTransaction(t) && parseFloat(t.value) > 0), rankingRendasRange)
+      : transactions.filter(t => (t.type === 'income' || t.type === 'receita') && isNotTransfer(t) && isPaidTransaction(t) && parseFloat(t.value) > 0);
 
     if (sourceTxs.length === 0) return [];
 
@@ -153,46 +129,15 @@ export default function Dashline({
       .sort((a, b) => b.amount - a.amount);
   }, [transactions, categories, isRendasRankingFiltered, rankingRendasRange]);
 
-  const currentExpenseRankingTotal = dynamicExpenseRanking.reduce((acc, curr) => acc + curr.amount, 0);
-  const currentIncomeRankingTotal = dynamicIncomeRanking.reduce((acc, curr) => acc + curr.amount, 0);
-
   // Evolução Mensal Dinâmica Real (Exclui estritamente Transferências)
-  const monthlyProfitData = useMemo(() => {
-    if (!transactions || transactions.length === 0) {
-      const currentMonth = new Date().toLocaleDateString('pt-BR', { month: 'short' });
-      return [{ month: currentMonth, entradas: 0, saidas: 0, lucro: 0 }];
-    }
-
-    const monthMap = {};
-    transactions.forEach(t => {
-      if (!t.date) return;
-      const parts = t.date.split('-');
-      if (parts.length < 2) return;
-      const y = parseInt(parts[0]);
-      const m = parseInt(parts[1]) - 1;
-      const d = new Date(y, m, 1);
-      const label = d.toLocaleDateString('pt-BR', { month: 'short' });
-      
-      if (!monthMap[label]) {
-        monthMap[label] = { month: label, entradas: 0, saidas: 0, lucro: 0, timestamp: d.getTime() };
-      }
-      
-      const val = parseFloat(t.value) || 0;
-      const isTransfer = t.type === 'transfer' || t.type === 'transferencia' || t.category === 'Transferência';
-      const isIncome = (t.type === 'income' || t.type === 'receita') && !isTransfer;
-      const isExpense = (t.type === 'expense' || t.type === 'despesa') && !isTransfer;
-
-      // Transferências NÃO afetam entradas e nem saídas
-      if (isIncome) {
-        monthMap[label].entradas += val;
-      } else if (isExpense) {
-        monthMap[label].saidas += val;
-      }
-      monthMap[label].lucro = monthMap[label].entradas - monthMap[label].saidas;
-    });
-
-    return Object.values(monthMap).sort((a, b) => a.timestamp - b.timestamp);
-  }, [transactions]);
+  const monthlyProfitData = useMemo(
+    () => getMonthlyFinancialData(transactions),
+    [transactions]
+  );
+  const formatMonthAxis = monthKey => {
+    const date = parseCivilDate(`${monthKey}-01`);
+    return date ? date.toLocaleDateString('pt-BR', { month: 'short', year: '2-digit' }) : monthKey;
+  };
 
   // Transações Recentes
   const recentTransactions = useMemo(() => {
@@ -314,8 +259,11 @@ export default function Dashline({
             </h3>
             <p className="text-[11px] text-[#64748b] font-mono mt-2 flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-              {isEntradasFiltered ? 'Filtro por período aplicado' : 'Faturamento total do período'}
+              {isEntradasFiltered ? 'Entradas pagas no período selecionado' : 'Entradas pagas no mês atual'}
             </p>
+            {incomePeriodTotals.pendingIncome > 0 && (
+              <p className="text-[10px] text-amber-300 mt-1">Pendente: {formatBRL(incomePeriodTotals.pendingIncome)}</p>
+            )}
           </div>
         </div>
 
@@ -343,8 +291,11 @@ export default function Dashline({
             </h3>
             <p className="text-[11px] text-[#64748b] font-mono mt-2 flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-              {isSaidasFiltered ? 'Filtro por período aplicado' : 'Despesas totais do período'}
+              {isSaidasFiltered ? 'Saídas pagas no período selecionado' : 'Saídas pagas no mês atual'}
             </p>
+            {expensePeriodTotals.pendingExpense > 0 && (
+              <p className="text-[10px] text-amber-300 mt-1">Pendente: {formatBRL(expensePeriodTotals.pendingExpense)}</p>
+            )}
           </div>
         </div>
 
@@ -461,7 +412,7 @@ export default function Dashline({
               <div className="p-2 rounded-xl bg-[#00ff87]/10 text-[#00ff87] border border-[#00ff87]/20">
                 <TrendingUp size={18} />
               </div>
-              <h4 className="text-sm font-bold text-white tracking-tight">Evolução Mensal (Entradas vs Saídas)</h4>
+              <h4 className="text-sm font-bold text-white tracking-tight">Evolução Mensal (Entradas vs Saídas Pagas)</h4>
             </div>
             <div className="flex items-center gap-4 text-xs font-mono">
               <div className="flex items-center gap-1.5">
@@ -476,18 +427,13 @@ export default function Dashline({
           </div>
 
           <div className="h-64 w-full pt-4">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={monthlyProfitData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <XAxis dataKey="month" stroke="#64748b" fontSize={11} tickLine={false} />
-                <YAxis stroke="#64748b" fontSize={11} tickLine={false} tickFormatter={(val) => `R$${val}`} />
-                <Tooltip 
-                  contentStyle={{ backgroundColor: '#0b0f19', borderColor: '#192234', borderRadius: '12px' }}
-                  formatter={(val) => [formatBRL(val), '']}
-                />
-                <Bar dataKey="entradas" fill="#10b981" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="saidas" fill="#f43f5e" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+            <Suspense fallback={<div className="h-full flex items-center justify-center text-xs text-[#64748b]">Carregando gráfico…</div>}>
+              <DashlineCharts
+                data={monthlyProfitData}
+                formatBRL={formatBRL}
+                formatMonthAxis={formatMonthAxis}
+              />
+            </Suspense>
           </div>
         </div>
 

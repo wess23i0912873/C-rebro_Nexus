@@ -3,27 +3,21 @@ import {
   CreditCard, 
   Search, 
   Trash2, 
-  Calendar, 
   Layers, 
   Clock, 
-  CheckCircle2, 
-  AlertCircle,
-  Sparkles,
-  ChevronDown
+  CheckCircle2
 } from 'lucide-react';
 import BankIcon from './BankIcon';
 
 export default function CreditCardTransactionTable({
   transactions = [],
   cards = [],
-  categories = [],
   onDeleteInstallment,
   onDeletePurchase,
   onUpdateStatus
 }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCardFilter, setSelectedCardFilter] = useState('all');
-  const [selectedMonthFilter, setSelectedMonthFilter] = useState('all');
 
   // Filtra apenas transações de Cartão de Crédito
   const creditTransactions = transactions.filter(t => t.cardId || t.paymentMethod === 'credit');
@@ -61,9 +55,7 @@ export default function CreditCardTransactionTable({
 
     const matchesCard = selectedCardFilter === 'all' || t.cardId === selectedCardFilter;
 
-    const matchesMonth = selectedMonthFilter === 'all' || (t.date && t.date.startsWith(selectedMonthFilter));
-
-    return matchesSearch && matchesCard && matchesMonth;
+    return matchesSearch && matchesCard;
   });
 
   const totalFaturasGeral = filteredTransactions.reduce((acc, t) => acc + (parseFloat(t.value) || 0), 0);

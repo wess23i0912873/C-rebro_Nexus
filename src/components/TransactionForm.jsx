@@ -4,35 +4,16 @@ import {
   CheckCircle2, 
   Clock, 
   AlertTriangle, 
-  ArrowRight, 
-  ArrowLeftRight 
+  ArrowRight
 } from 'lucide-react';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '../constants/categories';
 import BankIcon from './BankIcon';
 import CurrencyInput from './CurrencyInput';
 import FloatingSelect from './FloatingSelect';
-import { findBankPreset } from '../constants/assetOptions';
-
-function getBankBadge(acc) {
-  if (!acc) return { logo: '🏛️', color: '#192234', label: 'Conta' };
-  if (typeof acc === 'object') {
-    if (acc.emoji) return { logo: acc.emoji, color: '#192234', label: acc.name };
-    return getBankBadge(acc.name);
-  }
-  const accName = String(acc);
-  const lower = accName.toLowerCase();
-  if (lower.includes('nubank')) return { logo: '🟣', color: '#820AD1', label: 'Nubank' };
-  if (lower.includes('itaú') || lower.includes('itau')) return { logo: '🟠', color: '#EC7000', label: 'Itaú' };
-  if (lower.includes('mercado')) return { logo: '🔵', color: '#009EE3', label: 'Mercado Pago' };
-  if (lower.includes('inter')) return { logo: '🟧', color: '#FF7A00', label: 'Inter' };
-  if (lower.includes('caixa')) return { logo: '🟦', color: '#005CA9', label: 'Caixa' };
-  if (lower.includes('brasil') || lower.includes('bb')) return { logo: '🟨', color: '#0038A8', label: 'Banco do Brasil' };
-  if (lower.includes('dinheiro') || lower.includes('wallet') || lower.includes('físico')) return { logo: '💵', color: '#10b981', label: 'Dinheiro Físico' };
-  return { logo: '🏛️', color: '#192234', label: accName };
-}
+import { toCivilISODate } from '../lib/dateUtils';
 
 export default function TransactionForm({ bankAccounts = [], categories = [], onSubmit }) {
-  const today = new Date().toISOString().split('T')[0];
+  const today = toCivilISODate(new Date());
   
   const [formData, setFormData] = useState({
     date: today,
@@ -55,9 +36,6 @@ export default function TransactionForm({ bankAccounts = [], categories = [], on
   const currentCategories = formData.type === 'income' 
     ? (categories && categories.length > 0 ? categories.filter(c => c.type === 'income') : INCOME_CATEGORIES)
     : (categories && categories.length > 0 ? categories.filter(c => c.type === 'expense') : EXPENSE_CATEGORIES);
-
-  const selectedAccountObj = bankAccounts.find(a => a.id === formData.accountId) || bankAccounts[0];
-  const accountBadge = getBankBadge(selectedAccountObj);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
